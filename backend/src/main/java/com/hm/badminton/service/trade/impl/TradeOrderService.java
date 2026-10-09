@@ -65,14 +65,20 @@ public class TradeOrderService implements ITradeOrderService {
     @Override
     @Transactional
     public PaymentResult payCart(Long userId, PaymentRequest request) {
-        // 1. 先处理场所购物车：每个场所商品都对应一个明确库存时段，因此逐个创建订单。
+        // 1. 场所订单按份创建：同一时段购买 N 份，生成 N 张单份订单并分别扣库存。
         List<VenueCartItem> venueItems = venueItemService.cart(userId);
         List<String> venueOrderNos = new ArrayList<>();
         for (VenueCartItem item : venueItems) {
-            VenueOrder created = venueItemService.createOrder(userId,
-                    new VenueOrderCreateRequest(item.getProductId(), item.getInventoryId()));
-            VenueOrder paid = venueItemService.pay(userId, created.getId());
-            venueOrderNos.add(paid.getOrderNo());
+            Integer quantity = item.getQuantity();
+            if (quantity == null || quantity < 1 || quantity > 99) {
+                throw new BusinessException("场所购物车数量不合法");
+            }
+            for (int i = 0; i < quantity; i++) {
+                VenueOrder created = venueItemService.createOrder(userId,
+                        new VenueOrderCreateRequest(item.getProductId(), item.getInventoryId()));
+                VenueOrder paid = venueItemService.pay(userId, created.getId());
+                venueOrderNos.add(paid.getOrderNo());
+            }
         }
         if (!venueItems.isEmpty()) {
             venueItemService.clearCart(userId);
