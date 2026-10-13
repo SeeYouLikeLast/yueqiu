@@ -9,8 +9,8 @@ import java.util.List;
 public interface SeckillRequestMapper {
     @Insert("""
         insert into seckill_request_v2
-        (request_id,user_id,activity_id,type,order_id,payload_hash,status,admitted_at,admission_expire_at,redis_epoch,created_at,updated_at)
-        values(#{requestId},#{userId},#{activityId},#{type},#{orderId},#{payloadHash},#{status},#{admittedAt},#{admissionExpireAt},#{redisEpoch},#{createdAt},#{updatedAt})
+        (request_id,user_id,activity_id,type,order_id,payload_hash,status,reason_code,admitted_at,admission_expire_at,redis_epoch,created_at,updated_at)
+        values(#{requestId},#{userId},#{activityId},#{type},#{orderId},#{payloadHash},#{status},#{reasonCode},#{admittedAt},#{admissionExpireAt},#{redisEpoch},#{createdAt},#{updatedAt})
         on duplicate key update request_id=request_id
         """)
     int insertDecisionIfAbsent(RequestRow row);

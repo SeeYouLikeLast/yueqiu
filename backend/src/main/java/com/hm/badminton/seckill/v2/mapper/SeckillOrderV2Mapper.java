@@ -46,7 +46,7 @@ public interface SeckillOrderV2Mapper {
     int markClosedIfClosing(@Param("id") long id,@Param("version") long version,@Param("reason") String reason,@Param("now") LocalDateTime now);
 
     @Select("""
-        select * from seckill_order_v2 where status in ('WAIT_PAY','CLOSING') and close_check_at<=#{now}
+        select * from seckill_order_v2 where (status='CLOSING' or (status='WAIT_PAY' and close_check_at<=#{now}))
         and (close_next_retry_at is null or close_next_retry_at<=#{now})
         and (close_lease_until is null or close_lease_until<=#{now}) order by close_check_at,id limit #{limit}
         """)

@@ -4,6 +4,8 @@ import com.hm.badminton.seckill.v2.mapper.*;
 import com.hm.badminton.seckill.v2.model.*;
 import com.hm.badminton.seckill.v2.model.V2States.*;
 import org.junit.jupiter.api.*;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.mybatis.spring.SqlSessionTemplate;
 import org.springframework.context.annotation.AnnotationConfigApplicationContext;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -24,19 +26,24 @@ class SeckillV2LifecycleMapperTest {
     }
     @AfterEach void close() { context.close(); }
     @AfterAll static void cleanup() { SeckillV2SchemaTest.cleanupMysql(); }
-    @Test void requestTombstoneCannotBeOverwrittenByLateCreate() {
+    @ParameterizedTest
+    @EnumSource(value=RequestState.class,names={"CLOSED","FAILED"})
+    void terminalRequestPreservesInitialReasonAgainstConflictingReplay(RequestState terminal) {
         var mapper=sql.getMapper(SeckillRequestMapper.class);
         RequestRow decision=new RequestRow();
         decision.setRequestId("00000000-0000-0000-0000-000000000001"); decision.setUserId(1L);
         decision.setActivityId(1L); decision.setType(2); decision.setPayloadHash("a".repeat(64));
-        decision.setStatus(RequestState.CLOSED); decision.setAdmittedAt(now); decision.setAdmissionExpireAt(now.plusSeconds(30));
+        decision.setStatus(terminal); decision.setReasonCode("QUEUE_TIMEOUT");
+        decision.setAdmittedAt(now); decision.setAdmissionExpireAt(now.plusSeconds(30));
         decision.setRedisEpoch(1L); decision.setCreatedAt(now); decision.setUpdatedAt(now);
         mapper.insertDecisionIfAbsent(decision);
-        decision.setStatus(RequestState.RECEIVED); decision.setUserId(2L);
+        assertThat(mapper.selectForUpdate(decision.getRequestId()).getReasonCode()).isEqualTo("QUEUE_TIMEOUT");
+        decision.setStatus(RequestState.RECEIVED); decision.setUserId(2L); decision.setReasonCode("SOLD_OUT");
         mapper.insertDecisionIfAbsent(decision);
         assertThat(mapper.markOrderCreated(decision.getRequestId(),10L,now)).isZero();
         RequestRow stored=mapper.selectForUpdate(decision.getRequestId());
-        assertThat(stored.getStatus()).isEqualTo(RequestState.CLOSED);
+        assertThat(stored.getStatus()).isEqualTo(terminal);
+        assertThat(stored.getReasonCode()).isEqualTo("QUEUE_TIMEOUT");
         assertThat(stored.getUserId()).isEqualTo(1L);
         assertThat(stored.getOrderId()).isNull();
     }
@@ -86,6 +93,23 @@ class SeckillV2LifecycleMapperTest {
         assertThat(mapper.markPaidIfPayable(11,2,now,now)).isZero();
         assertThat(mapper.selectForUpdate(10).getStatus()).isEqualTo(OrderState.PAID);
         assertThat(mapper.selectByRequestId("second").getStatus()).isEqualTo(OrderState.CLOSED);
+    }
+    @Test void cancellationRecoveryUsesRetryAndLeaseScheduleBeforePaymentDeadline() {
+        var mapper=sql.getMapper(SeckillOrderV2Mapper.class);
+        for (long id=10;id<=15;id++) mapper.insert(order(id,"request-"+id));
+        mapper.markClosingIfWaiting(10,0,"USER_CANCEL",now);
+        mapper.markClosingIfWaiting(12,0,"USER_CANCEL",now);
+        mapper.markClosingIfWaiting(13,0,"USER_CANCEL",now);
+        jdbc.update("update seckill_order_v2 set close_next_retry_at=? where id=12",now.plusSeconds(30));
+        jdbc.update("update seckill_order_v2 set close_lease_token='active',close_lease_until=? where id=13",now.plusSeconds(30));
+        jdbc.update("update seckill_order_v2 set pay_expire_at=?,close_check_at=? where id in (14,15)",now.minusSeconds(1),now);
+        mapper.markPaidIfPayable(15,0,now.minusSeconds(2),now);
+
+        assertThat(mapper.listCloseDue(now,100)).extracting(OrderRow::getId).containsExactlyInAnyOrder(10L,14L);
+        jdbc.update("update seckill_order_v2 set close_next_retry_at=? where id=10",now.plusSeconds(30));
+        assertThat(mapper.listCloseDue(now,100)).extracting(OrderRow::getId).containsExactly(14L);
+        assertThat(mapper.listCloseDue(now.plusSeconds(30),100)).extracting(OrderRow::getId)
+                .containsExactlyInAnyOrder(10L,12L,13L,14L);
     }
     @Test void timeoutPublishLeaseCannotOverwriteDoneOrUseStaleToken() {
         var mapper=sql.getMapper(SeckillOrderV2Mapper.class); mapper.insert(order(10,"first"));
