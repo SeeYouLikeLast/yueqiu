@@ -1,0 +1,109 @@
+package com.hm.badminton.seckill.v2;
+
+import com.hm.badminton.seckill.v2.mapper.*;
+import com.hm.badminton.seckill.v2.mq.CreateOrderMessage;
+import com.hm.badminton.seckill.v2.service.SeckillV2OrderService;
+import com.hm.badminton.seckill.v2.support.SeckillV2Clock;
+import org.junit.jupiter.api.*;
+import org.springframework.context.annotation.*;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.mybatis.spring.SqlSessionTemplate;
+import java.time.*;
+import static org.assertj.core.api.Assertions.*;
+
+class SeckillV2CreateTest {
+    AnnotationConfigApplicationContext context; JdbcTemplate jdbc; SeckillV2OrderService service;
+    static final Instant NOW=Instant.parse("2026-10-13T03:00:00Z");
+    @BeforeEach void setup() {
+        context=new AnnotationConfigApplicationContext(SeckillV2QuotaTest.Config.class,Config.class);
+        jdbc=context.getBean(JdbcTemplate.class); service=context.getBean(SeckillV2OrderService.class);
+        jdbc.execute("alter table seckill_equipment add column seckill_price decimal(10,2)");
+        jdbc.execute("create table equipment(id bigint primary key,name varchar(64),cover_url varchar(64))");
+        jdbc.update("insert into equipment values(5,'racket','cover')");
+        jdbc.update("insert into seckill_equipment(id,equipment_id,stock,status,start_at,end_at,flow_version,seckill_price) values(1,5,99,1,'2026-10-13 10:00:00','2026-10-13 12:00:00',2,99.00)");
+        jdbc.update("insert into seckill_stock_v2(type,activity_id,product_id,total_stock,available_stock,status,created_at,updated_at) values(2,1,5,2,2,'OPEN',?,?)",LocalDateTime.ofInstant(NOW,ZoneOffset.UTC),LocalDateTime.ofInstant(NOW,ZoneOffset.UTC));
+    }
+    @AfterEach void cleanup() { context.close(); }
+    @AfterAll static void mysqlCleanup() { SeckillV2SchemaTest.cleanupMysql(); }
+    CreateOrderMessage message(long order,long user,long epoch,long expire) {
+        return new CreateOrderMessage(java.util.UUID.randomUUID().toString(),Long.toString(order),Long.toString(user),2,"1","5",null,1,"99.00","CNY",NOW.toEpochMilli()-1000,expire,epoch,"a".repeat(64));
+    }
+    int number(String sql) {return jdbc.queryForObject(sql,Integer.class);}
+    @Test void duplicateDeliveryCreatesSinglePendingOrderWithoutTouchingOrdinaryInventory() {
+        var m=message(4000000000000000001L,7,1,NOW.toEpochMilli()+29000);
+        assertThat(service.createPendingOrder(m).outcome()).isEqualTo("CREATED");
+        assertThat(service.createPendingOrder(m).outcome()).isEqualTo("EXISTING");
+        assertThat(number("select count(*) from seckill_order_v2")).isEqualTo(1);
+        assertThat(number("select available_stock from seckill_stock_v2")).isEqualTo(1);
+        assertThat(number("select locked_stock from seckill_stock_v2")).isEqualTo(1);
+        assertThat(number("select stock from seckill_equipment where id=1")).isEqualTo(99);
+        var order=context.getBean(SeckillOrderV2Mapper.class).selectByRequestId(m.requestId());
+        assertThat(order.getPayExpireAt()).isEqualTo(LocalDateTime.ofInstant(NOW.plusSeconds(900),ZoneOffset.UTC));
+        assertThat(order.getCloseCheckAt()).isBetween(order.getPayExpireAt(),order.getPayExpireAt().plusSeconds(30));
+        assertThat(order.getTimeoutPublishState().name()).isEqualTo("PENDING");
+    }
+    @Test void abortFirstCreatesTombstoneAndLateDeliveryNeverMovesStock() {
+        var m=message(4000000000000000001L,7,1,NOW.toEpochMilli()+29000);
+        service.abortRequest(m,"QUEUE_TIMEOUT");
+        assertThat(service.createPendingOrder(m).outcome()).isEqualTo("REJECTED");
+        assertThat(number("select count(*) from seckill_order_v2")).isZero();
+        assertThat(number("select available_stock from seckill_stock_v2")).isEqualTo(2);
+        assertThat(jdbc.queryForObject("select redis_action from seckill_request_v2",String.class)).isEqualTo("RELEASE");
+    }
+    @Test void createFirstPreventsAbortReleaseAndDifferentUserCannotReuseGlobalRequest() {
+        var m=message(4000000000000000001L,7,1,NOW.toEpochMilli()+29000);
+        service.createPendingOrder(m); assertThat(service.abortRequest(m,"QUEUE_TIMEOUT").outcome()).isEqualTo("EXISTING");
+        var conflict=new CreateOrderMessage(m.requestId(),"4000000000000000002","8",2,"1","5",null,1,"99.00","CNY",m.admittedAt(),m.admissionExpireAt(),1,m.payloadHash());
+        assertThatThrownBy(()->service.createPendingOrder(conflict)).isInstanceOf(SeckillV2OrderService.IdentityConflict.class);
+        assertThat(jdbc.queryForObject("select redis_action from seckill_request_v2",String.class)).isEqualTo("NONE");
+    }
+    @Test void sameUserDifferentRequestsAndSoldOutAreDurableRejections() {
+        service.createPendingOrder(message(4000000000000000001L,7,1,NOW.toEpochMilli()+29000));
+        assertThat(service.createPendingOrder(message(4000000000000000002L,7,1,NOW.toEpochMilli()+29000)).reasonCode()).isEqualTo("EXISTING_OWNER");
+        service.createPendingOrder(message(4000000000000000003L,8,1,NOW.toEpochMilli()+29000));
+        assertThat(service.createPendingOrder(message(4000000000000000004L,9,1,NOW.toEpochMilli()+29000)).reasonCode()).isEqualTo("SOLD_OUT");
+        assertThat(number("select count(*) from seckill_order_v2")).isEqualTo(2);
+        assertThat(number("select available_stock+locked_stock+sold_stock from seckill_stock_v2")).isEqualTo(2);
+    }
+    @Test void oldEpochAloneDoesNotRejectValidMessageAndExpiredRequestCannotCreate() {
+        jdbc.update("update seckill_stock_v2 set cache_epoch=2");
+        assertThat(service.createPendingOrder(message(4000000000000000001L,7,1,NOW.toEpochMilli()+29000)).outcome()).isEqualTo("CREATED");
+        assertThat(service.createPendingOrder(message(4000000000000000002L,8,1,NOW.toEpochMilli())).reasonCode()).isEqualTo("QUEUE_TIMEOUT");
+    }
+    @Test void concurrentAbortAndCreateSerializeOnOnePersistentDecision() throws Exception {
+        var m=message(4000000000000000001L,7,1,NOW.toEpochMilli()+29000);
+        try(var pool=java.util.concurrent.Executors.newFixedThreadPool(2)) {
+            var a=pool.submit(()->service.createPendingOrder(m)); var b=pool.submit(()->service.abortRequest(m,"QUEUE_TIMEOUT"));
+            a.get(); b.get();
+        }
+        int orders=number("select count(*) from seckill_order_v2");
+        assertThat(number("select available_stock from seckill_stock_v2")).isEqualTo(2-orders);
+        assertThat(number("select locked_stock from seckill_stock_v2")).isEqualTo(orders);
+        assertThat(jdbc.queryForObject("select status from seckill_request_v2",String.class)).isEqualTo(orders==1?"ORDER_CREATED":"CLOSED");
+    }
+    @Test void anotherUserCannotReadRequestOrOrderAndOwnerSeesOnlyCommittedOrder() {
+        var m=message(4000000000000000001L,7,1,NOW.toEpochMilli()+29000);
+        var query=new com.hm.badminton.seckill.v2.service.SeckillV2QueryService(
+            context.getBean(SeckillActivityV2Mapper.class),context.getBean(SeckillStockMapper.class),
+            context.getBean(SeckillRequestMapper.class),context.getBean(SeckillOrderV2Mapper.class),
+            org.mockito.Mockito.mock(com.hm.badminton.seckill.v2.redis.SeckillV2RedisGateway.class),
+            new SeckillV2Clock(Clock.fixed(NOW,ZoneOffset.UTC)));
+        service.createPendingOrder(m);
+        assertThat(query.request(7,2,1,m.requestId()).orderId()).isEqualTo(m.orderId());
+        assertThat(query.order(7,Long.parseLong(m.orderId())).orderId()).isEqualTo(m.orderId());
+        assertThatThrownBy(()->query.request(8,2,1,m.requestId())).isInstanceOf(com.hm.badminton.common.BusinessException.class)
+            .extracting("code").isEqualTo(404);
+        assertThatThrownBy(()->query.order(8,Long.parseLong(m.orderId()))).isInstanceOf(com.hm.badminton.common.BusinessException.class)
+            .extracting("code").isEqualTo(404);
+    }
+    @Configuration static class Config {
+        @Bean SeckillActivityV2Mapper activities(SqlSessionTemplate s) {return s.getMapper(SeckillActivityV2Mapper.class);}
+        @Bean SeckillRequestMapper requests(SqlSessionTemplate s) {return s.getMapper(SeckillRequestMapper.class);}
+        @Bean SeckillQualificationMapper qualifications(SqlSessionTemplate s) {return s.getMapper(SeckillQualificationMapper.class);}
+        @Bean SeckillOrderV2Mapper orders(SqlSessionTemplate s) {return s.getMapper(SeckillOrderV2Mapper.class);}
+        @Bean SeckillReservationMapper reservations(SqlSessionTemplate s) {return s.getMapper(SeckillReservationMapper.class);}
+        @Bean SeckillV2OrderService service(SeckillRequestMapper r,SeckillQualificationMapper q,SeckillStockMapper s,SeckillOrderV2Mapper o,SeckillReservationMapper v,SeckillActivityV2Mapper a) {
+            return new SeckillV2OrderService(r,q,s,o,v,a,new SeckillV2Clock(Clock.fixed(NOW,ZoneOffset.UTC)),new com.hm.badminton.config.SeckillV2Properties());
+        }
+    }
+}

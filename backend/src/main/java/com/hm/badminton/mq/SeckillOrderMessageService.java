@@ -20,10 +20,12 @@ public class SeckillOrderMessageService {
 
     private final SeckillMapper seckillMapper;
     private final CacheClient cacheClient;
+    private final com.hm.badminton.service.trade.impl.LegacySeckillGuard legacyGuard;
 
-    public SeckillOrderMessageService(SeckillMapper seckillMapper, CacheClient cacheClient) {
+    public SeckillOrderMessageService(SeckillMapper seckillMapper, CacheClient cacheClient, com.hm.badminton.service.trade.impl.LegacySeckillGuard legacyGuard) {
         this.seckillMapper = seckillMapper;
         this.cacheClient = cacheClient;
+        this.legacyGuard = legacyGuard;
     }
 
     // RocketMQ 消费端真正落库，数据库唯一索引继续兜底一人一单。
@@ -31,6 +33,7 @@ public class SeckillOrderMessageService {
     public void createOrder(SeckillOrderMessage message) {
         // 1. 相同用户、相同活动已存在订单时直接返回，使重复消息具备幂等性。
         int type = TradeType.require(message.getType());
+        legacyGuard.requireV1(type,message.getActivityId());
         Integer exists = type == TradeType.VENUE
                 ? seckillMapper.countUserVenueOrder(message.getUserId(), message.getActivityId())
                 : seckillMapper.countUserEquipmentOrder(message.getUserId(), message.getActivityId());

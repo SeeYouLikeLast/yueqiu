@@ -3,8 +3,11 @@ package com.hm.badminton.seckill.v2.mapper;
 import com.hm.badminton.seckill.v2.model.StockRow;
 import org.apache.ibatis.annotations.*;
 import java.time.LocalDateTime;
+import java.util.List;
 
 public interface SeckillStockMapper {
+    @Select("select * from seckill_stock_v2 where (type>#{afterType} or (type=#{afterType} and activity_id>#{afterActivity})) order by type,activity_id limit #{limit}")
+    List<StockRow> listScanAfter(@Param("afterType") int afterType,@Param("afterActivity") long afterActivity,@Param("limit") int limit);
     @Select("select * from seckill_stock_v2 where type=#{type} and activity_id=#{activityId} for update")
     StockRow selectForUpdate(@Param("type") int type, @Param("activityId") long activityId);
 

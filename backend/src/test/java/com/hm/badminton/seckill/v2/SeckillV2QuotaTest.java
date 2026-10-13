@@ -152,8 +152,8 @@ class SeckillV2QuotaTest {
                     });
         }
         @Bean SeckillQuotaSourceMapper source(SqlSessionTemplate session) { return session.getMapper(SeckillQuotaSourceMapper.class); }
-        @Bean SeckillV2InventoryService inventory(SeckillStockMapper stock, SeckillQuotaLogMapper logs, SeckillQuotaSourceMapper source) {
-            return new SeckillV2InventoryService(stock,logs,source,new IdGenerator(),new SeckillV2Clock(Clock.fixed(Instant.parse("2026-10-13T03:00:00Z"),ZoneOffset.UTC)));
+        @Bean SeckillV2InventoryService inventory(SeckillStockMapper stock, SeckillQuotaLogMapper logs, SeckillQuotaSourceMapper source, JdbcTemplate jdbc, DataSourceTransactionManager transactions) {
+            return new SeckillV2InventoryService(stock,logs,source,new com.hm.badminton.seckill.v2.support.SeckillV2IdAllocator(jdbc,transactions),new SeckillV2Clock(Clock.fixed(Instant.parse("2026-10-13T03:00:00Z"),ZoneOffset.UTC)));
         }
     }
 }

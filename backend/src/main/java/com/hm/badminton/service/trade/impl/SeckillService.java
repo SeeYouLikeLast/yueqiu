@@ -58,6 +58,7 @@ public class SeckillService implements ISeckillService, ApplicationRunner {
     private final CacheClient cacheClient;
     private final boolean mqEnabled;
     private final boolean syncFallbackEnabled;
+    private final LegacySeckillGuard legacyGuard;
 
     public SeckillService(SeckillMapper seckillMapper,
                           StringRedisTemplate redisTemplate,
@@ -69,7 +70,8 @@ public class SeckillService implements ISeckillService, ApplicationRunner {
                           DefaultRedisScript<Long> seckillScript,
                            CacheClient cacheClient,
                            @Value("${hm.seckill.mq-enabled:true}") boolean mqEnabled,
-                           @Value("${hm.seckill.sync-fallback-enabled:true}") boolean syncFallbackEnabled) {
+                           @Value("${hm.seckill.sync-fallback-enabled:true}") boolean syncFallbackEnabled,
+                           LegacySeckillGuard legacyGuard) {
         this.seckillMapper = seckillMapper;
         this.redisTemplate = redisTemplate;
         this.redissonClient = redissonClient;
@@ -81,6 +83,7 @@ public class SeckillService implements ISeckillService, ApplicationRunner {
         this.cacheClient = cacheClient;
         this.mqEnabled = mqEnabled;
         this.syncFallbackEnabled = syncFallbackEnabled;
+        this.legacyGuard = legacyGuard;
     }
 
     @Override
@@ -88,15 +91,16 @@ public class SeckillService implements ISeckillService, ApplicationRunner {
         String normalizedSport = sportCode == null || sportCode.isBlank() ? null : sportCode.trim();
         int tradeType = TradeType.require(type);
         if (tradeType == TradeType.VENUE) {
-            return seckillMapper.selectVenueActivities(normalizedSport);
+            return seckillMapper.selectVenueActivities(normalizedSport).stream().filter(a -> legacyGuard.isV1(tradeType,a.getId())).toList();
         }
-        return seckillMapper.selectEquipmentActivities(normalizedSport, categoryId);
+        return seckillMapper.selectEquipmentActivities(normalizedSport, categoryId).stream().filter(a -> legacyGuard.isV1(tradeType,a.getId())).toList();
     }
 
     @Override
     public Long submit(Long userId, Integer type, Long activityId) {
         // 1. 校验业务类型、加载活动详情，并判断秒杀是否处于可购买时间窗口。
         int tradeType = TradeType.require(type);
+        legacyGuard.requireV1(tradeType,activityId);
         SeckillActivity activity = getActivity(tradeType, activityId);
         validateActivityTime(activity);
 

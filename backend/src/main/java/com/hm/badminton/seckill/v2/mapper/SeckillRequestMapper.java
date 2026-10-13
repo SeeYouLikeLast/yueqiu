@@ -68,4 +68,12 @@ public interface SeckillRequestMapper {
         """)
     int completeRedisSync(@Param("requestId") String requestId,@Param("epoch") long epoch,
                           @Param("token") String token,@Param("now") LocalDateTime now);
+
+    @Update("""
+        update seckill_request_v2 set redis_retry_count=redis_retry_count+1,redis_next_retry_at=#{next},
+        redis_lease_token=null,redis_lease_until=null,last_error_code=#{error},updated_at=#{now}
+        where request_id=#{requestId} and redis_sync_state='PENDING' and redis_lease_token=#{token}
+        """)
+    int deferRedisSync(@Param("requestId") String requestId,@Param("token") String token,
+                       @Param("next") LocalDateTime next,@Param("error") String error,@Param("now") LocalDateTime now);
 }

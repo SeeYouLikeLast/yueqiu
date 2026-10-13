@@ -4,7 +4,7 @@ import com.hm.badminton.seckill.v2.mapper.*;
 import com.hm.badminton.seckill.v2.model.*;
 import com.hm.badminton.seckill.v2.model.V2States.*;
 import com.hm.badminton.seckill.v2.support.SeckillV2Clock;
-import com.hm.badminton.utils.IdGenerator;
+import com.hm.badminton.seckill.v2.support.SeckillV2IdAllocator;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
@@ -19,10 +19,10 @@ public class SeckillV2InventoryService {
     private final SeckillStockMapper stocks;
     private final SeckillQuotaLogMapper logs;
     private final SeckillQuotaSourceMapper sources;
-    private final IdGenerator ids;
+    private final SeckillV2IdAllocator ids;
     private final SeckillV2Clock clock;
     public SeckillV2InventoryService(SeckillStockMapper stocks, SeckillQuotaLogMapper logs,
-                                    SeckillQuotaSourceMapper sources, IdGenerator ids, SeckillV2Clock clock) {
+                                    SeckillQuotaSourceMapper sources, SeckillV2IdAllocator ids, SeckillV2Clock clock) {
         this.stocks=stocks; this.logs=logs; this.sources=sources; this.ids=ids; this.clock=clock;
     }
 

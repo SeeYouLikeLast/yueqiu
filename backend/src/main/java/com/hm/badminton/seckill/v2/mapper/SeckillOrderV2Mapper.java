@@ -17,6 +17,12 @@ public interface SeckillOrderV2Mapper {
     @Select("select * from seckill_order_v2 where request_id=#{requestId}")
     OrderRow selectByRequestId(String requestId);
 
+    @Select("select * from seckill_order_v2 where id=#{id}")
+    OrderRow selectById(long id);
+
+    @Select("select count(*) from seckill_order_v2 where user_id=#{userId} and type=#{type}")
+    long countByUser(@Param("userId") long userId,@Param("type") int type);
+
     @Select("select * from seckill_order_v2 where id=#{id} for update")
     OrderRow selectForUpdate(long id);
 

@@ -158,3 +158,10 @@ CREATE TABLE seckill_recovery_task (
   check(kind in ('CREATE','TIMEOUT','MAIL','PAYMENT','REFUND','REDIS')), check(status in ('PENDING','RUNNING','DONE','MANUAL')), check(attempts >= 0),
   key idx_recovery_run(status,next_run_at)
 ) engine=InnoDB default charset=utf8mb4;
+-- Dedicated v2 ID namespace; committed 1000-ID blocks are never reused.
+create table seckill_id_segment_v2 (
+    segment_key varchar(16) character set ascii collate ascii_bin primary key,
+    next_id bigint not null,
+    constraint ck_v2_id_positive check (next_id > 0)
+) engine=InnoDB default charset=utf8mb4;
+insert into seckill_id_segment_v2(segment_key,next_id) values('global',4000000000000000000);
