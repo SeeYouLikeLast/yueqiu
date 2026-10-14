@@ -64,4 +64,20 @@ class SeckillV2RedisTest {
             .isInstanceOf(RuntimeException.class);
         assertThat(redis.opsForValue().get(prefix+":e:1:stock")).isEqualTo("0");
     }
+    @Test void manualQuarantineFencesOldPublisherAndRepeatedCleanupRemovesStaleIndexes() {
+        var m=message(java.util.UUID.randomUUID().toString(),7,1);
+        assertThat(gateway.reserve(m).code()).isEqualTo("ACCEPTED");
+        assertThat(gateway.claim(m,"old-lease",2001,6000)).isTrue();
+        assertThat(gateway.quarantine(m)).isEqualTo("APPLIED");
+        assertThat(gateway.published(m,"old-lease",2002,false)).isEqualTo("STALE");
+        assertThat(gateway.claim(m,"new-lease",3000,7000)).isFalse();
+        redis.opsForZSet().add(prefix+":e:1:dispatch",m.requestId(),3001);
+        redis.opsForZSet().add(prefix+":e:1:pending",m.requestId(),3001);
+        assertThat(gateway.quarantine(m)).isEqualTo("ALREADY");
+        assertThat(redis.opsForZSet().score(prefix+":e:1:dispatch",m.requestId())).isNull();
+        assertThat(redis.opsForZSet().score(prefix+":e:1:pending",m.requestId())).isNull();
+        assertThat(gateway.read(2,activity,1,m.requestId())).isNotNull();
+        assertThat(redis.opsForHash().get(prefix+":e:1:owners","7")).isEqualTo(m.requestId()+":HELD");
+        assertThat(redis.opsForValue().get(prefix+":e:1:stock")).isEqualTo("0");
+    }
 }

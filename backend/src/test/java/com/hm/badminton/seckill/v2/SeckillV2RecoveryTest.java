@@ -66,6 +66,7 @@ class SeckillV2RecoveryTest {
             var foreign=new CreateOrderMessage(receipts[i].requestId(),receipts[i].orderId(),Integer.toString(70+i),
                 2,"1","5",null,1,"99.00","CNY",NOW.toEpochMilli(),NOW.plusSeconds(30).toEpochMilli(),1,"a".repeat(64));
             assertThat(orders.abortRequest(foreign,"QUEUE_TIMEOUT").outcome()).isEqualTo("REJECTED");
+            assertThat(gateway.claim(receipts[i],"old-lease-"+i,NOW.plusSeconds(1).toEpochMilli(),NOW.plusSeconds(60).toEpochMilli())).isTrue();
         }
         var recovery=new SeckillV2RecoveryService(gateway,mock(SeckillV2AdmissionService.class),orders,
             context.getBean(SeckillStockMapper.class),context.getBean(SeckillRequestMapper.class),
@@ -73,6 +74,8 @@ class SeckillV2RecoveryTest {
                 jdbc,context.getBean(org.springframework.jdbc.datasource.DataSourceTransactionManager.class))),
             new SeckillV2Clock(Clock.fixed(NOW.plusSeconds(31),ZoneOffset.UTC)));
         recovery.retryPartition(2,1,1,2);
+        for(int i=0;i<2;i++)
+            assertThat(gateway.published(receipts[i],"old-lease-"+i,NOW.plusSeconds(2).toEpochMilli(),false)).isEqualTo("STALE");
         recovery.retryPartition(2,1,1,2);
         assertThat(jdbc.queryForObject("select status from seckill_request_v2 where request_id=?",String.class,receipts[2].requestId())).isEqualTo("CLOSED");
         assertThat(jdbc.queryForObject("select count(*) from seckill_recovery_task where status='MANUAL'",Integer.class)).isEqualTo(2);
