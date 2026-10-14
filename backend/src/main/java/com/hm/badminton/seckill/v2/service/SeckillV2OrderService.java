@@ -63,18 +63,24 @@ public class SeckillV2OrderService {
         RequestRow r=decision(m); if(r.getStatus()!=RequestState.RECEIVED) return existing(r,m);
         if(clock.now().toEpochMilli()>=m.admissionExpireAt()) return reject(r,m,"QUEUE_TIMEOUT",RequestState.CLOSED);
         long activity=Long.parseLong(m.activityId()),user=Long.parseLong(m.userId()),id=Long.parseLong(m.orderId());
-        // 3、数据库库存池是最终额度；旧 epoch 本身不否定可靠凭证，重建须先裁决在途请求。
-        StockRow stock=stocks.selectForUpdate(m.type(),activity); ActivityRow a=activities.select(m.type(),activity);
-        if(stock==null || stock.getStatus()!=ActivityState.OPEN || a==null || a.getStatus()!=1 ||
-           !Objects.equals(stock.getProductId(),Long.valueOf(m.productId())) ||
-           !Objects.equals(stock.getInventoryId(),m.inventoryId()==null?null:Long.valueOf(m.inventoryId())) ||
-           !Objects.equals(a.getProductId(),stock.getProductId()) || !Objects.equals(a.getInventoryId(),stock.getInventoryId()) ||
+        // 3、统一锁序为请求→资格→库存；旧 epoch 本身不否定可靠凭证。
+        ActivityRow a=activities.select(m.type(),activity);
+        if(a==null || a.getStatus()!=1 ||
+           !Objects.equals(a.getProductId(),Long.valueOf(m.productId())) ||
+           !Objects.equals(a.getInventoryId(),m.inventoryId()==null?null:Long.valueOf(m.inventoryId())) ||
            a.getSeckillPrice().compareTo(new BigDecimal(m.amount()))!=0 ||
            m.admittedAt()<epoch(a.getStartAt()) || m.admittedAt()>=epoch(a.getEndAt()))
             return reject(r,m,"ACTIVITY_UNAVAILABLE",RequestState.FAILED);
         qualifications.insertFreeIfAbsent(m.type(),activity,user,clock.utcNow());
         QualificationRow q=qualifications.selectForUpdate(m.type(),activity,user);
         if(q.getStatus()!=QualificationState.FREE) return reject(r,m,"EXISTING_OWNER",RequestState.FAILED);
+        // 4、数据库库存池是最终额度；取得资格锁后才锁库存，避免跨流程反向等待。
+        StockRow stock=stocks.selectForUpdate(m.type(),activity);
+        if(stock==null || stock.getStatus()!=ActivityState.OPEN ||
+           !Objects.equals(stock.getProductId(),Long.valueOf(m.productId())) ||
+           !Objects.equals(stock.getInventoryId(),m.inventoryId()==null?null:Long.valueOf(m.inventoryId())) ||
+           !Objects.equals(a.getProductId(),stock.getProductId()) || !Objects.equals(a.getInventoryId(),stock.getInventoryId()))
+            return reject(r,m,"ACTIVITY_UNAVAILABLE",RequestState.FAILED);
         if(stock.getAvailableStock()==0) return reject(r,m,"SOLD_OUT",RequestState.FAILED);
         var now=clock.utcNow(); var order=new OrderRow();
         order.setId(id); order.setRequestId(m.requestId()); order.setOrderNo(SeckillV2Ids.orderNo(id));
@@ -86,7 +92,7 @@ public class SeckillV2OrderService {
         long jitter=java.util.concurrent.ThreadLocalRandom.current().nextLong(config.getCloseJitterMaxSeconds()*1000L+1);
         order.setCloseCheckAt(order.getPayExpireAt().plusNanos(jitter*1000000));
         order.setTimeoutEventId(SeckillV2Ids.timeoutEvent(id)); order.setCreatedAt(now); order.setUpdatedAt(now);
-        // 4、资格、A→L、订单、reservation 和 MQ2 PENDING 在一个事务提交；不再次扣普通库存。
+        // 5、资格、A→L、订单、reservation 和 MQ2 PENDING 在一个事务提交；不再次扣普通库存。
         if(qualifications.occupyIfFree(m.type(),activity,user,m.requestId(),id,now)!=1 ||
            stocks.reserveIfAvailable(m.type(),activity,now)!=1 || orders.insert(order)!=1 ||
            reservations.insertHeld(id,m.requestId(),m.type(),activity,now)!=1 || requests.markOrderCreated(m.requestId(),id,now)!=1)

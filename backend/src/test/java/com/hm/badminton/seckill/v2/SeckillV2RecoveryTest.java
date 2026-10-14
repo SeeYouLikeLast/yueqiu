@@ -51,4 +51,38 @@ class SeckillV2RecoveryTest {
         recovery.syncRedis();
         assertThat(jdbc.queryForObject("select redis_sync_state from seckill_request_v2 where request_id=?",String.class,message.requestId())).isEqualTo("DONE");
     }
+    @Test void quarantinedIdentityConflictsDoNotStarveBoundedRecoveryPage() {
+        jdbc.update("update seckill_stock_v2 set total_stock=3,available_stock=3 where type=2 and activity_id=1");
+        redis.opsForValue().set(SeckillV2RedisGateway.prefix(2,1)+":e:1:stock","3");
+        var orders=context.getBean(SeckillV2OrderService.class);
+        CreateOrderMessage[] receipts=new CreateOrderMessage[3];
+        for(int i=0;i<3;i++) {
+            receipts[i]=new CreateOrderMessage(String.format("00000000-0000-0000-0000-%012d",i+1),
+                Long.toString(4000000000000000001L+i),Integer.toString(7+i),2,"1","5",null,1,
+                "99.00","CNY",NOW.toEpochMilli(),NOW.plusSeconds(30).toEpochMilli(),1,"a".repeat(64));
+            assertThat(gateway.reserve(receipts[i]).code()).isEqualTo("ACCEPTED");
+        }
+        for(int i=0;i<2;i++) {
+            var foreign=new CreateOrderMessage(receipts[i].requestId(),receipts[i].orderId(),Integer.toString(70+i),
+                2,"1","5",null,1,"99.00","CNY",NOW.toEpochMilli(),NOW.plusSeconds(30).toEpochMilli(),1,"a".repeat(64));
+            assertThat(orders.abortRequest(foreign,"QUEUE_TIMEOUT").outcome()).isEqualTo("REJECTED");
+        }
+        var recovery=new SeckillV2RecoveryService(gateway,mock(SeckillV2AdmissionService.class),orders,
+            context.getBean(SeckillStockMapper.class),context.getBean(SeckillRequestMapper.class),
+            new SeckillV2MessageQuarantine(jdbc,new com.hm.badminton.seckill.v2.support.SeckillV2IdAllocator(
+                jdbc,context.getBean(org.springframework.jdbc.datasource.DataSourceTransactionManager.class))),
+            new SeckillV2Clock(Clock.fixed(NOW.plusSeconds(31),ZoneOffset.UTC)));
+        recovery.retryPartition(2,1,1,2);
+        recovery.retryPartition(2,1,1,2);
+        assertThat(jdbc.queryForObject("select status from seckill_request_v2 where request_id=?",String.class,receipts[2].requestId())).isEqualTo("CLOSED");
+        assertThat(jdbc.queryForObject("select count(*) from seckill_recovery_task where status='MANUAL'",Integer.class)).isEqualTo(2);
+        for(int i=0;i<2;i++) {
+            assertThat(gateway.read(2,1,1,receipts[i].requestId())).isNotNull();
+            assertThat(redis.opsForHash().get(SeckillV2RedisGateway.prefix(2,1)+":e:1:owners",receipts[i].userId()))
+                .isEqualTo(receipts[i].requestId()+":HELD");
+            assertThat(redis.opsForZSet().score(SeckillV2RedisGateway.prefix(2,1)+":e:1:dispatch",receipts[i].requestId())).isNull();
+            assertThat(redis.opsForZSet().score(SeckillV2RedisGateway.prefix(2,1)+":e:1:pending",receipts[i].requestId())).isNull();
+        }
+        assertThat(redis.opsForValue().get(SeckillV2RedisGateway.prefix(2,1)+":e:1:stock")).isEqualTo("1");
+    }
 }

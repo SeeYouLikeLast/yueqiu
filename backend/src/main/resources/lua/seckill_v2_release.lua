@@ -1,4 +1,4 @@
-local types={'hash','string','hash','hash','zset','zset'}
+local types={'hash','string','hash','hash','zset','zset','hash'}
 for i,k in ipairs(KEYS) do local t=redis.call('TYPE',k).ok; if t~='none' and t~=types[i] then return redis.error_reply('WRONGTYPE '..i) end end
 if redis.call('HGET',KEYS[1],'epoch')~=ARGV[2] then return 'EPOCH_MISMATCH' end
 if redis.call('EXISTS',KEYS[4])==0 then return 'MISSING' end

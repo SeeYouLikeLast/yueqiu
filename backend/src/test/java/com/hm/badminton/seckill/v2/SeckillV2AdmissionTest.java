@@ -23,15 +23,17 @@ class SeckillV2AdmissionTest {
     static final Instant NOW=Instant.parse("2026-10-13T03:00:00Z");
     LettuceConnectionFactory factory; StringRedisTemplate redis; SeckillV2RedisGateway gateway;
     SeckillV2AdmissionService service; SeckillV2CreatePublisher publisher; SeckillRequestMapper requests;
+    SeckillActivityV2Mapper activities; SeckillStockMapper stocks; SeckillOrderV2Mapper orders;
+    SeckillV2IdAllocator ids; ActivityRow activeActivity; StockRow activeStock;
     long activity; String prefix;
     @BeforeEach void setup() {
         factory=new LettuceConnectionFactory("127.0.0.1",26379); factory.afterPropertiesSet(); factory.start();
         redis=new StringRedisTemplate(factory); gateway=new SeckillV2RedisGateway(redis,new com.fasterxml.jackson.databind.ObjectMapper());
         activity=Math.abs(System.nanoTime()); prefix=SeckillV2RedisGateway.prefix(2,activity);
         gateway.prepare(2,activity,1,1,5,null,"99.00",NOW.minusSeconds(60).toEpochMilli(),NOW.plusSeconds(60).toEpochMilli());
-        SeckillActivityV2Mapper activities=mock(SeckillActivityV2Mapper.class); SeckillStockMapper stocks=mock(SeckillStockMapper.class);
-        requests=mock(SeckillRequestMapper.class); SeckillOrderV2Mapper orders=mock(SeckillOrderV2Mapper.class);
-        SeckillV2IdAllocator ids=mock(SeckillV2IdAllocator.class); publisher=mock(SeckillV2CreatePublisher.class);
+        activities=mock(SeckillActivityV2Mapper.class); stocks=mock(SeckillStockMapper.class);
+        requests=mock(SeckillRequestMapper.class); orders=mock(SeckillOrderV2Mapper.class);
+        ids=mock(SeckillV2IdAllocator.class); publisher=mock(SeckillV2CreatePublisher.class);
         AtomicInteger issued=new AtomicInteger(); when(ids.nextId()).thenAnswer(i->4000000000000000001L+issued.getAndIncrement());
         ActivityRow a=new ActivityRow(); a.setActivityId(activity); a.setProductId(5L); a.setType(2); a.setFlowVersion(2);
         a.setStatus(1); a.setSeckillPrice(new BigDecimal("99.00")); a.setStartAt(LocalDateTime.of(2026,10,13,10,0));
@@ -39,9 +41,13 @@ class SeckillV2AdmissionTest {
         StockRow s=new StockRow(); s.setType(2); s.setActivityId(activity); s.setProductId(5L);
         s.setStatus(V2States.ActivityState.OPEN); s.setCacheEpoch(1L); s.setAvailableStock(1);
         when(activities.select(2,activity)).thenReturn(a); when(stocks.select(2,activity)).thenReturn(s);
-        SeckillV2Clock clock=new SeckillV2Clock(Clock.fixed(NOW,ZoneOffset.UTC));
-        SeckillV2QueryService query=new SeckillV2QueryService(activities,stocks,requests,orders,gateway,clock);
-        service=new SeckillV2AdmissionService(activities,stocks,requests,gateway,publisher,ids,query,clock,new SeckillV2Properties());
+        activeActivity=a;activeStock=s;
+        service=serviceAt(NOW,gateway);
+    }
+    SeckillV2AdmissionService serviceAt(Instant at,SeckillV2RedisGateway source) {
+        SeckillV2Clock clock=new SeckillV2Clock(Clock.fixed(at,ZoneOffset.UTC));
+        SeckillV2QueryService query=new SeckillV2QueryService(activities,stocks,requests,orders,source,clock);
+        return new SeckillV2AdmissionService(activities,stocks,requests,source,publisher,ids,query,clock,new SeckillV2Properties());
     }
     @AfterEach void cleanup() {redis.delete(redis.keys(prefix+"*"));factory.destroy();}
     @Test void duplicateRequestStillReturnsOriginalReceiptAfterSellout() {
@@ -65,9 +71,34 @@ class SeckillV2AdmissionTest {
     @Test void sameUserDifferentRequestCannotStealOwner() {
         when(publisher.send(any())).thenReturn(SeckillV2CreatePublisher.State.ACK);
         String original=UUID.randomUUID().toString(); service.submit(7,2,activity,original);
-        assertThatThrownBy(()->service.submit(7,2,activity,UUID.randomUUID().toString()))
-            .isInstanceOf(com.hm.badminton.common.BusinessException.class);
+        var recovered=service.submit(7,2,activity,UUID.randomUUID().toString());
+        assertThat(recovered.requestId()).isEqualTo(original);
+        assertThat(recovered.state()).isEqualTo("QUEUING");
         assertThat(redis.opsForHash().get(prefix+":e:1:owners","7")).isEqualTo(original+":HELD");
+        assertThat(redis.opsForZSet().size(prefix+":e:1:pending")).isEqualTo(1);
+    }
+    @Test void sameRequestAfterActivityEndedAndEpochChangedReturnsOriginalReceipt() {
+        when(publisher.send(any())).thenReturn(SeckillV2CreatePublisher.State.UNKNOWN);
+        String id=UUID.randomUUID().toString();service.submit(7,2,activity,id);
+        activeActivity.setStatus(0);activeStock.setStatus(V2States.ActivityState.ENDED);activeStock.setCacheEpoch(2L);
+        redis.opsForHash().put(prefix+":gate","state","PAUSED");
+        redis.opsForHash().put(prefix+":gate","epoch","2");
+        var retry=serviceAt(NOW.plusSeconds(7200),gateway).submit(7,2,activity,id);
+        assertThat(retry.requestId()).isEqualTo(id);
+        assertThat(retry.state()).isEqualTo("CONFIRMING");
+        assertThat(redis.opsForValue().get(prefix+":e:1:stock")).isEqualTo("0");
+    }
+    @Test void postReservationPublishFailureStillReturnsConfirmingAndKeepsReceipt() {
+        when(publisher.send(any())).thenReturn(SeckillV2CreatePublisher.State.ACK);
+        var faulty=spy(gateway);
+        doThrow(new IllegalStateException("redis publish timeout")).when(faulty).published(any(),anyString(),anyLong(),eq(true));
+        String id=UUID.randomUUID().toString();
+        var response=serviceAt(NOW,faulty).submit(7,2,activity,id);
+        assertThat(response.state()).isEqualTo("CONFIRMING");
+        assertThat(gateway.read(2,activity,1,id).message().requestId()).isEqualTo(id);
+        assertThat(redis.opsForValue().get(prefix+":e:1:stock")).isEqualTo("0");
+        assertThat(redis.opsForZSet().size(prefix+":e:1:pending")).isEqualTo(1);
+        assertThat(redis.opsForZSet().size(prefix+":e:1:dispatch")).isEqualTo(1);
     }
     @Test void unknownSendIsRetriedWithSameReceiptAndAckRemovesDispatchOnly() {
         when(publisher.send(any())).thenReturn(SeckillV2CreatePublisher.State.UNKNOWN,SeckillV2CreatePublisher.State.ACK);

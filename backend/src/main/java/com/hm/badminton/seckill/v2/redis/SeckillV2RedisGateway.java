@@ -26,7 +26,7 @@ public class SeckillV2RedisGateway {
     }
     private List<String> keys(CreateOrderMessage m) {
         String p=prefix(m.type(),Long.parseLong(m.activityId())), e=p+":e:"+m.epoch();
-        return List.of(p+":gate",e+":stock",e+":owners",e+":req:"+m.requestId(),e+":dispatch",e+":pending");
+        return List.of(p+":gate",e+":stock",e+":owners",e+":req:"+m.requestId(),e+":dispatch",e+":pending",p+":request-epochs");
     }
     private String run(String name,List<String> keys,String... args) {
         var script=new DefaultRedisScript<String>(); script.setLocation(new ClassPathResource("lua/seckill_v2_"+name+".lua")); script.setResultType(String.class);
@@ -39,7 +39,7 @@ public class SeckillV2RedisGateway {
     }
     public void prepare(int type,long activity,long epoch,int stock,long product,Long inventory,String price,long start,long end) {
         String p=prefix(type,activity),e=p+":e:"+epoch;
-        run("prepare",List.of(p+":gate",e+":stock",e+":owners",e+":dispatch",e+":pending"),
+        run("prepare",List.of(p+":gate",e+":stock",e+":owners",e+":dispatch",e+":pending",p+":request-epochs"),
             Long.toString(epoch),Integer.toString(stock),Long.toString(product),inventory==null?"":inventory.toString(),price,Long.toString(start),Long.toString(end));
     }
     public Receipt read(int type,long activity,long epoch,String request) {
@@ -48,10 +48,23 @@ public class SeckillV2RedisGateway {
         try {return new Receipt(json.readValue((String)data.get("message"),CreateOrderMessage.class),(String)data.get("state"));}
         catch(Exception e){throw new IllegalStateException("corrupt Redis receipt",e);}
     }
+    public Receipt readExisting(int type,long activity,String request) {
+        String p=prefix(type,activity);
+        Object remembered=redis.opsForHash().get(p+":request-epochs",request);
+        if(remembered!=null) {
+            long epoch=Long.parseLong((String)remembered);
+            Receipt receipt=read(type,activity,epoch,request);
+            if(receipt==null) throw new IllegalStateException("indexed v2 receipt missing");
+            return receipt;
+        }
+        Gate current=gate(type,activity);
+        return current==null?null:read(type,activity,current.epoch(),request);
+    }
     public boolean claim(CreateOrderMessage m,String token,long now,long until) {return "CLAIMED".equals(run("claim",keys(m),m.requestId(),Long.toString(m.epoch()),m.userId(),token,Long.toString(now),Long.toString(until)));}
-    public void published(CreateOrderMessage m,String token,long now,boolean ack) { run("publish",keys(m),m.requestId(),Long.toString(m.epoch()),m.userId(),token,Long.toString(now),ack?"ACK":"UNKNOWN"); }
+    public String published(CreateOrderMessage m,String token,long now,boolean ack) { return run("publish",keys(m),m.requestId(),Long.toString(m.epoch()),m.userId(),token,Long.toString(now),ack?"ACK":"UNKNOWN"); }
     public String release(CreateOrderMessage m,long now) {return run("release",keys(m),m.requestId(),Long.toString(m.epoch()),m.userId(),Long.toString(now));}
     public String confirm(CreateOrderMessage m,long now) {return run("confirm",keys(m),m.requestId(),Long.toString(m.epoch()),m.userId(),Long.toString(now));}
+    public String quarantine(CreateOrderMessage m) {return run("quarantine",keys(m),m.requestId(),Long.toString(m.epoch()),m.userId());}
     public Set<String> due(int type,long activity,long epoch,String index,long now,int limit) {
         return redis.opsForZSet().rangeByScore(prefix(type,activity)+":e:"+epoch+":"+index,0,now,0,limit);
     }

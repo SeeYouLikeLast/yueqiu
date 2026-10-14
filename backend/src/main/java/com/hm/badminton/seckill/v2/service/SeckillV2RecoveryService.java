@@ -59,8 +59,7 @@ public class SeckillV2RecoveryService {
     private void abort(CreateOrderMessage message) {
         try {orders.abortRequest(message,"QUEUE_TIMEOUT");}
         catch(SeckillV2OrderService.IdentityConflict e) {
-            quarantine.persist(new SeckillV2MessageCodec(new com.fasterxml.jackson.databind.ObjectMapper()).encode(message),
-                "REQUEST_IDENTITY_CONFLICT"); return;
+            quarantineConflict(message); return;
         }
         RequestRow decision=requests.select(message.requestId());
         if(decision==null) throw new IllegalStateException("abort decision missing");
@@ -72,8 +71,7 @@ public class SeckillV2RecoveryService {
             !Objects.equals(decision.getActivityId(),Long.valueOf(message.activityId())) ||
             !Objects.equals(decision.getType(),message.type()) || !Objects.equals(decision.getRedisEpoch(),message.epoch()) ||
             !Objects.equals(decision.getPayloadHash(),message.payloadHash())) {
-            quarantine.persist(new SeckillV2MessageCodec(new com.fasterxml.jackson.databind.ObjectMapper()).encode(message),
-                "REQUEST_IDENTITY_CONFLICT"); return;
+            quarantineConflict(message); return;
         }
         if(decision.getStatus()==RequestState.ORDER_CREATED) redis.orderVisible(message);
         else if(decision.getStatus()==RequestState.CLOSED || decision.getStatus()==RequestState.FAILED) {
@@ -81,6 +79,14 @@ public class SeckillV2RecoveryService {
             if("APPLIED".equals(result) || "ALREADY".equals(result)) return;
             throw new IllegalStateException("Redis release deferred");
         }
+    }
+    private void quarantineConflict(CreateOrderMessage message) {
+        // 4、先落人工任务，再原子移除自动扫描索引；失败保留索引以便下轮重试，不释放异主凭证。
+        quarantine.persist(new SeckillV2MessageCodec(new com.fasterxml.jackson.databind.ObjectMapper()).encode(message),
+            "REQUEST_IDENTITY_CONFLICT");
+        String result=redis.quarantine(message);
+        if(!"APPLIED".equals(result) && !"ALREADY".equals(result))
+            throw new IllegalStateException("Redis quarantine deferred: "+result);
     }
     @Scheduled(fixedDelayString="${hm.seckill-v2.recovery-scan-millis:5000}")
     public void syncRedis() {

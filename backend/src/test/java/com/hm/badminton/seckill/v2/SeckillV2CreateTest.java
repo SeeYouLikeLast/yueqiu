@@ -5,6 +5,7 @@ import com.hm.badminton.seckill.v2.mq.CreateOrderMessage;
 import com.hm.badminton.seckill.v2.service.SeckillV2OrderService;
 import com.hm.badminton.seckill.v2.support.SeckillV2Clock;
 import org.junit.jupiter.api.*;
+import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 import org.springframework.context.annotation.*;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.mybatis.spring.SqlSessionTemplate;
@@ -12,6 +13,7 @@ import java.time.*;
 import static org.assertj.core.api.Assertions.*;
 
 class SeckillV2CreateTest {
+    static volatile java.util.concurrent.CountDownLatch qualificationInsertEntered;
     AnnotationConfigApplicationContext context; JdbcTemplate jdbc; SeckillV2OrderService service;
     static final Instant NOW=Instant.parse("2026-10-13T03:00:00Z");
     @BeforeEach void setup() {
@@ -23,7 +25,7 @@ class SeckillV2CreateTest {
         jdbc.update("insert into seckill_equipment(id,equipment_id,stock,status,start_at,end_at,flow_version,seckill_price) values(1,5,99,1,'2026-10-13 10:00:00','2026-10-13 12:00:00',2,99.00)");
         jdbc.update("insert into seckill_stock_v2(type,activity_id,product_id,total_stock,available_stock,status,created_at,updated_at) values(2,1,5,2,2,'OPEN',?,?)",LocalDateTime.ofInstant(NOW,ZoneOffset.UTC),LocalDateTime.ofInstant(NOW,ZoneOffset.UTC));
     }
-    @AfterEach void cleanup() { context.close(); }
+    @AfterEach void cleanup() { qualificationInsertEntered=null; context.close(); }
     @AfterAll static void mysqlCleanup() { SeckillV2SchemaTest.cleanupMysql(); }
     CreateOrderMessage message(long order,long user,long epoch,long expire) {
         return new CreateOrderMessage(java.util.UUID.randomUUID().toString(),Long.toString(order),Long.toString(user),2,"1","5",null,1,"99.00","CNY",NOW.toEpochMilli()-1000,expire,epoch,"a".repeat(64));
@@ -96,10 +98,50 @@ class SeckillV2CreateTest {
         assertThatThrownBy(()->query.order(8,Long.parseLong(m.orderId()))).isInstanceOf(com.hm.badminton.common.BusinessException.class)
             .extracting("code").isEqualTo(404);
     }
+    @Test @EnabledIfSystemProperty(named="seckillV2.mysql",matches="true")
+    void blockedQualificationDoesNotHoldStockLockBeforeQualificationLock() throws Exception {
+        jdbc.update("insert into seckill_qualification_v2(type,activity_id,user_id,status,created_at,updated_at) values(2,1,7,'FREE',?,?)",
+            LocalDateTime.ofInstant(NOW,ZoneOffset.UTC),LocalDateTime.ofInstant(NOW,ZoneOffset.UTC));
+        var held=new java.util.concurrent.CountDownLatch(1);
+        var release=new java.util.concurrent.CountDownLatch(1);
+        qualificationInsertEntered=new java.util.concurrent.CountDownLatch(1);
+        var transaction=new org.springframework.transaction.support.TransactionTemplate(
+            context.getBean(org.springframework.jdbc.datasource.DataSourceTransactionManager.class));
+        var message=message(4000000000000000001L,7,1,NOW.toEpochMilli()+29000);
+        try(var pool=java.util.concurrent.Executors.newFixedThreadPool(2)) {
+            var holder=pool.submit(()->transaction.execute(status->{
+                jdbc.queryForObject("select status from seckill_qualification_v2 where type=2 and activity_id=1 and user_id=7 for update",String.class);
+                held.countDown();
+                try {if(!release.await(10,java.util.concurrent.TimeUnit.SECONDS)) throw new AssertionError("holder timeout");}
+                catch(InterruptedException e){Thread.currentThread().interrupt();throw new IllegalStateException(e);}
+                return null;
+            }));
+            assertThat(held.await(5,java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+            var creator=pool.submit(()->service.createPendingOrder(message));
+            try {
+                assertThat(qualificationInsertEntered.await(5,java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+                transaction.execute(status->{
+                    assertThat(jdbc.queryForObject("select available_stock from seckill_stock_v2 where type=2 and activity_id=1 for update nowait",Integer.class)).isEqualTo(2);
+                    return null;
+                });
+            } finally {release.countDown();}
+            holder.get(10,java.util.concurrent.TimeUnit.SECONDS);
+            assertThat(creator.get(10,java.util.concurrent.TimeUnit.SECONDS).outcome()).isEqualTo("CREATED");
+        }
+    }
     @Configuration static class Config {
         @Bean SeckillActivityV2Mapper activities(SqlSessionTemplate s) {return s.getMapper(SeckillActivityV2Mapper.class);}
         @Bean SeckillRequestMapper requests(SqlSessionTemplate s) {return s.getMapper(SeckillRequestMapper.class);}
-        @Bean SeckillQualificationMapper qualifications(SqlSessionTemplate s) {return s.getMapper(SeckillQualificationMapper.class);}
+        @Bean SeckillQualificationMapper qualifications(SqlSessionTemplate s) {
+            var delegate=s.getMapper(SeckillQualificationMapper.class);
+            return (SeckillQualificationMapper)java.lang.reflect.Proxy.newProxyInstance(
+                SeckillQualificationMapper.class.getClassLoader(),new Class<?>[]{SeckillQualificationMapper.class},(proxy,method,args)->{
+                    var entered=qualificationInsertEntered;
+                    if(entered!=null && method.getName().equals("insertFreeIfAbsent")) entered.countDown();
+                    try{return method.invoke(delegate,args);}
+                    catch(java.lang.reflect.InvocationTargetException e){throw e.getCause();}
+                });
+        }
         @Bean SeckillOrderV2Mapper orders(SqlSessionTemplate s) {return s.getMapper(SeckillOrderV2Mapper.class);}
         @Bean SeckillReservationMapper reservations(SqlSessionTemplate s) {return s.getMapper(SeckillReservationMapper.class);}
         @Bean SeckillV2OrderService service(SeckillRequestMapper r,SeckillQualificationMapper q,SeckillStockMapper s,SeckillOrderV2Mapper o,SeckillReservationMapper v,SeckillActivityV2Mapper a) {

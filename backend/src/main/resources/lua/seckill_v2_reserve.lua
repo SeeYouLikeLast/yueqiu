@@ -1,5 +1,5 @@
 -- 1、所有类型与数值在第一次写入前验证，Lua 运行错误不会自动回滚。
-local types={'hash','string','hash','hash','zset','zset'}
+local types={'hash','string','hash','hash','zset','zset','hash'}
 for i,k in ipairs(KEYS) do local t=redis.call('TYPE',k).ok; if t~='none' and t~=types[i] then return redis.error_reply('WRONGTYPE '..i) end end
 local m=cjson.decode(ARGV[1])
 local function out(c,r,o,s) return cjson.encode({code=c,requestId=r or m.requestId,orderId=o,state=s}) end
@@ -25,5 +25,6 @@ if stock==0 then return out('SOLD_OUT') end
 -- 3、库存、owner、不可过期凭证与两恢复索引在同一活动槽内原子建立。
 redis.call('DECR',KEYS[2]); redis.call('HSET',KEYS[3],m.userId,m.requestId..':HELD')
 redis.call('HSET',KEYS[4],'message',ARGV[1],'requestId',m.requestId,'userId',m.userId,'epoch',epoch,'state','RESERVED','publishAttempts','0','leaseUntil','0')
+redis.call('HSET',KEYS[7],m.requestId,epoch)
 redis.call('ZADD',KEYS[5],m.admittedAt,m.requestId); redis.call('ZADD',KEYS[6],m.admissionExpireAt,m.requestId)
 return out('ACCEPTED',m.requestId,m.orderId,'RESERVED')

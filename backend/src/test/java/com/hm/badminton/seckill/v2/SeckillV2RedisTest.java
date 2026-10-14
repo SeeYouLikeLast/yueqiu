@@ -52,4 +52,16 @@ class SeckillV2RedisTest {
         assertThat(gateway.release(m,4001)).isEqualTo("TERMINAL");
         assertThat(redis.opsForValue().get(prefix+":e:1:stock")).isEqualTo("0");
     }
+    @Test void requestEpochIndexRecoversOldReceiptAndIsTypeCheckedBeforeReservation() {
+        var m=message(java.util.UUID.randomUUID().toString(),7,1);
+        assertThat(gateway.reserve(m).code()).isEqualTo("ACCEPTED");
+        assertThat(redis.opsForHash().get(prefix+":request-epochs",m.requestId())).isEqualTo("1");
+        redis.opsForHash().put(prefix+":gate","epoch","2");
+        assertThat(gateway.readExisting(2,activity,m.requestId()).message()).isEqualTo(m);
+        redis.delete(prefix+":request-epochs");
+        redis.opsForValue().set(prefix+":request-epochs","wrong-type");
+        assertThatThrownBy(()->gateway.reserve(message(java.util.UUID.randomUUID().toString(),8,2)))
+            .isInstanceOf(RuntimeException.class);
+        assertThat(redis.opsForValue().get(prefix+":e:1:stock")).isEqualTo("0");
+    }
 }
