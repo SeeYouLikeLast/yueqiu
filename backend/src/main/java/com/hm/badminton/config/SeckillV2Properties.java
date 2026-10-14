@@ -32,6 +32,6 @@ public class SeckillV2Properties {
 
     @AssertTrue(message = "enabled mock payment requires an explicitly supplied secret")
     public boolean isMockSecretConfigured() {
-        return !enabled || !mockPaymentEnabled || (mockPaymentSecret != null && !mockPaymentSecret.isBlank());
+        return !enabled || (mockPaymentSecret != null && !mockPaymentSecret.isBlank());
     }
 }

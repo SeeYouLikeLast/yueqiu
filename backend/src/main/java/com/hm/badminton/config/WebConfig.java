@@ -46,6 +46,7 @@ public class WebConfig implements WebMvcConfigurer {
                         "/follows/**",
                         "/seckill/*/*",
                         "/seckill/v2/**",
+                        "/mock-payments/**",
                         "/social/profile/me",
                         "/social/activities/*/join")
                 .order(1);

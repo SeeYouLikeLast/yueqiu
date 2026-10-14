@@ -18,7 +18,9 @@ public class SeckillV2MessageQuarantine {
     private final JdbcTemplate jdbc; private final SeckillV2IdAllocator ids;
     private final ObjectMapper json=new ObjectMapper();
     public SeckillV2MessageQuarantine(JdbcTemplate jdbc,SeckillV2IdAllocator ids) {this.jdbc=jdbc;this.ids=ids;}
-    public void persist(String payload,String error) {
+    public void persist(String payload,String error) {persist(payload,error,"CREATE");}
+    public void persist(String payload,String error,String kind) {
+        if(!java.util.Set.of("CREATE","TIMEOUT","PAYMENT").contains(kind))throw new IllegalArgumentException("invalid recovery kind");
         try {
             byte[] digest=MessageDigest.getInstance("SHA-256").digest(payload.getBytes(StandardCharsets.UTF_8));
             String hash=HexFormat.of().formatHex(digest);
@@ -26,8 +28,8 @@ public class SeckillV2MessageQuarantine {
             LocalDateTime now=LocalDateTime.now(ZoneOffset.UTC);
             // 1、无论消息内容能否解析，都先写入人工隔离记录；数据库不可用时抛出让 Broker 重投。
             jdbc.update("insert into seckill_recovery_task(id,task_key,kind,biz_id,payload,status,last_error_code,audit_note,created_at,updated_at) "+
-                "values(?,?,'CREATE',?,?, 'MANUAL',?,?,?,?) on duplicate key update task_key=task_key",
-                ids.nextId(),"create-quarantine:"+hash,hash,body,error,"MQ1 requires manual inspection",now,now);
+                "values(?,?,?,?,?,'MANUAL',?,?,?,?) on duplicate key update task_key=task_key",
+                ids.nextId(),kind.toLowerCase()+"-quarantine:"+hash,kind,hash,body,error,kind+" requires manual inspection",now,now);
         } catch(RuntimeException e) {throw e;}
           catch(Exception e) {throw new IllegalStateException("cannot quarantine MQ1",e);}
     }

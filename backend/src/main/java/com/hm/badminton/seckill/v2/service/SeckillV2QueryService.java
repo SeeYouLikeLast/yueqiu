@@ -10,6 +10,7 @@ import java.time.*;
 import java.util.*;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Service;
+import org.springframework.beans.factory.annotation.Autowired;
 
 @Service
 @ConditionalOnProperty(prefix="hm.seckill-v2",name="enabled",havingValue="true")
@@ -24,10 +25,14 @@ public class SeckillV2QueryService {
         String refundStatus,String emailStatus,boolean releasePending,long createdAt,long serverTime) {}
     private final SeckillActivityV2Mapper activities; private final SeckillStockMapper stocks;
     private final SeckillRequestMapper requests; private final SeckillOrderV2Mapper orders;
-    private final SeckillV2RedisGateway redis; private final SeckillV2Clock clock;
+    private final SeckillV2RedisGateway redis; private final SeckillV2Clock clock; private final SeckillV2OrderStateReader stateReader;
     public SeckillV2QueryService(SeckillActivityV2Mapper a,SeckillStockMapper s,SeckillRequestMapper r,
         SeckillOrderV2Mapper o,SeckillV2RedisGateway g,SeckillV2Clock c) {
-        activities=a; stocks=s; requests=r; orders=o; redis=g; clock=c;
+        this(a,s,r,o,g,c,null);
+    }
+    @Autowired public SeckillV2QueryService(SeckillActivityV2Mapper a,SeckillStockMapper s,SeckillRequestMapper r,
+        SeckillOrderV2Mapper o,SeckillV2RedisGateway g,SeckillV2Clock c,SeckillV2OrderStateReader stateReader) {
+        activities=a; stocks=s; requests=r; orders=o; redis=g; clock=c;this.stateReader=stateReader;
     }
     public List<ActivityVO> activities(int type,String sport,Long categoryId) {
         if(type!=1 && type!=2) throw new BusinessException(422,"活动类型错误");
@@ -91,14 +96,16 @@ public class SeckillV2QueryService {
         return new PageResult<>(list,orders.countByUser(user,type),page,size);
     }
     private OrderVO order(OrderRow o) {
+        var state=stateReader==null?new SeckillV2OrderStateReader.State(null,null,null,"NOT_CREATED",false):stateReader.read(o.getId());
         String name="";
         try {name=new com.fasterxml.jackson.databind.ObjectMapper().readTree(o.getProductSnapshot()).path("productName").asText("");}
         catch(Exception ignored) {}
         return new OrderVO(string(o.getId()),o.getOrderNo(),o.getRequestId(),o.getType(),string(o.getActivityId()),
             string(o.getProductId()),string(o.getInventoryId()),name,1,o.getAmount().toPlainString(),o.getCurrency(),
             o.getStatus().name(),millis(o.getPayExpireAt()),nullable(o.getPaidAt()),nullable(o.getClosedAt()),
-            o.getCloseReason(),o.getStatus()==V2States.OrderState.WAIT_PAY && clock.now().toEpochMilli()<millis(o.getPayExpireAt()),
-            null,null,null,"NOT_CREATED",false,millis(o.getCreatedAt()),clock.now().toEpochMilli());
+            o.getCloseReason(),o.getStatus()==V2States.OrderState.WAIT_PAY && clock.now().toEpochMilli()<millis(o.getPayExpireAt()) &&
+                !"CLOSED".equals(state.paymentStatus()),
+            state.paymentId(),state.paymentStatus(),state.refundStatus(),state.emailStatus(),state.releasePending(),millis(o.getCreatedAt()),clock.now().toEpochMilli());
     }
     private static String string(Long value){return value==null?null:value.toString();}
     private static long millis(LocalDateTime value){return SeckillV2Clock.toInstant(value).toEpochMilli();}

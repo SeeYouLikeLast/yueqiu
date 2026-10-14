@@ -24,7 +24,7 @@ class SeckillV2SchemaTest {
             new JdbcTemplate(admin).execute("create database "+schema+" character set utf8mb4");
             MYSQL_FIXTURES.put(schema,admin);
             source=new DriverManagerDataSource("jdbc:mysql://127.0.0.1:23307/"+schema+"?serverTimezone=Asia/Shanghai&useSSL=false&allowPublicKeyRetrieval=true", "root", password);
-        } else source = new DriverManagerDataSource("jdbc:h2:mem:" + UUID.randomUUID() + ";MODE=MySQL;DB_CLOSE_DELAY=-1", "sa", "");
+        } else source = new DriverManagerDataSource("jdbc:h2:mem:" + UUID.randomUUID() + ";MODE=MySQL;DB_CLOSE_DELAY=-1;INIT=SET TIME ZONE 'UTC'", "sa", "");
         var jdbc = new JdbcTemplate(source);
         jdbc.execute("create table seckill_equipment(id bigint primary key, equipment_id bigint, stock int, status int, start_at datetime, end_at datetime)");
         jdbc.execute("create table seckill_venue(id bigint primary key, venue_id bigint, stock int, status int, start_at datetime, end_at datetime)");

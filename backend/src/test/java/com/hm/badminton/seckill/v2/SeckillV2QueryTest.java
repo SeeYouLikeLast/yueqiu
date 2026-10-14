@@ -4,6 +4,7 @@ import com.hm.badminton.seckill.v2.mapper.*;
 import com.hm.badminton.seckill.v2.model.*;
 import com.hm.badminton.seckill.v2.redis.SeckillV2RedisGateway;
 import com.hm.badminton.seckill.v2.service.SeckillV2QueryService;
+import com.hm.badminton.seckill.v2.service.SeckillV2OrderStateReader;
 import com.hm.badminton.seckill.v2.support.SeckillV2Clock;
 import java.math.BigDecimal;
 import java.time.*;
@@ -29,5 +30,18 @@ class SeckillV2QueryTest {
         when(redis.gate(2,1)).thenReturn(new SeckillV2RedisGateway.Gate("OPEN",1,"5","","99.00",
             Instant.parse("2026-10-13T02:00:00Z").toEpochMilli(),Instant.parse("2026-10-13T04:00:00Z").toEpochMilli()));
         assertThat(query.activities(2,null,null).getFirst().purchasable()).isTrue();
+    }
+    @Test void locallyClosedPaymentRemovesCashierPermissionEvenBeforeOrderCloses() {
+        var orders=mock(SeckillOrderV2Mapper.class);var state=mock(SeckillV2OrderStateReader.class);
+        var order=new OrderRow();order.setId(10L);order.setUserId(1L);order.setOrderNo("SK10");order.setRequestId("request-10");
+        order.setType(2);order.setActivityId(1L);order.setProductId(5L);order.setProductSnapshot("{}");order.setQuantity(1);
+        order.setAmount(new BigDecimal("99.00"));order.setCurrency("CNY");order.setStatus(V2States.OrderState.WAIT_PAY);
+        order.setPayExpireAt(LocalDateTime.of(2026,10,13,3,15));order.setCreatedAt(LocalDateTime.of(2026,10,13,3,0));
+        when(orders.selectById(10)).thenReturn(order);
+        when(state.read(10)).thenReturn(new SeckillV2OrderStateReader.State("77","CLOSED",null,"NOT_CREATED",false));
+        var query=new SeckillV2QueryService(mock(SeckillActivityV2Mapper.class),mock(SeckillStockMapper.class),
+            mock(SeckillRequestMapper.class),orders,mock(SeckillV2RedisGateway.class),
+            new SeckillV2Clock(Clock.fixed(Instant.parse("2026-10-13T03:01:00Z"),ZoneOffset.UTC)),state);
+        assertThat(query.order(1,10).canPay()).isFalse();
     }
 }
