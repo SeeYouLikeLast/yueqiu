@@ -57,6 +57,7 @@ class SeckillV2TradePaymentTest {
         assertThat(jdbc.queryForObject("select sold_stock from seckill_stock_v2",Integer.class)).isEqualTo(1);
         assertThat(count("seckill_mail_task")).isEqualTo(1);
         assertThat(state("seckill_mail_task","recipient")).isEqualTo("buyer@example.test");
+        assertThat(state("seckill_mail_task","event_type")).isEqualTo("PAID_MAIL");
         var status=new SeckillV2OrderStateReader(jdbc).read(10);
         assertThat(status.paymentStatus()).isEqualTo("SUCCESS");
         assertThat(status.emailStatus()).isEqualTo("WAITING");

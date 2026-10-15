@@ -124,7 +124,7 @@ CREATE TABLE seckill_mail_task (
   provider_message_id varchar(128) null, sent_at datetime(3) null, last_error_code varchar(64) null, last_error_message varchar(512) null,
   version bigint not null default 0, created_at datetime(3) not null,
   updated_at datetime(3) not null, unique key uk_mail_order_event(order_id,event_type),
-  check(event_type='SECKILL_PAID_MAIL'), check(template_version > 0), check(publish_attempts >= 0 and send_attempts >= 0),
+  check(event_type='PAID_MAIL'), check(template_version > 0), check(publish_attempts >= 0 and send_attempts >= 0),
   check(publish_state in ('PENDING','INFLIGHT','PUBLISHED')), check(delivery_state in ('WAITING','SENDING','RETRY','SENT','UNKNOWN','SKIPPED','FAILED')),
   key idx_mail_delivery(delivery_state,next_send_at,id), key idx_mail_publish(publish_state,next_publish_at,id),
   key idx_mail_redrive(delivery_state,last_published_at,id)

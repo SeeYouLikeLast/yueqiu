@@ -28,7 +28,7 @@ public class SeckillV2MailTaskRepository {
             // 1、邮件收件人和模板数据在 T-pay 内冻结；插入失败必须回滚整个付款确认。
             if(jdbc.update("insert into seckill_mail_task(id,event_id,event_type,order_id,user_id,recipient,subject,"+
                 "template_code,template_version,template_data,delivery_state,next_publish_at,last_error_code,created_at,updated_at) "+
-                "values(?,?,'SECKILL_PAID_MAIL',?,?,?,'秒杀订单支付成功','SECKILL_PAID',1,?,?,?,?,?,?)",
+                "values(?,?,'PAID_MAIL',?,?,?,'秒杀订单支付成功','SECKILL_PAID',1,?,?,?,?,?,?)",
                 id,SeckillV2Ids.paidMailEvent(order.getId()),order.getId(),order.getUserId(),skipReason==null?email:null,
                 payload,skipReason==null?"WAITING":"SKIPPED",skipReason==null?now:null,skipReason,now,now)!=1)
                 throw new IllegalStateException("mail task insert failed");

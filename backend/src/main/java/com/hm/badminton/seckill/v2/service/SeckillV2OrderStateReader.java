@@ -16,7 +16,7 @@ public class SeckillV2OrderStateReader {
             "(select r.status from seckill_refund_v2 r where r.order_id=o.id order by r.id desc limit 1),"+
             "q.redis_action,q.redis_sync_state from seckill_order_v2 o "+
             "left join seckill_payment_v2 p on p.order_id=o.id "+
-            "left join seckill_mail_task m on m.order_id=o.id and m.event_type='SECKILL_PAID_MAIL' "+
+            "left join seckill_mail_task m on m.order_id=o.id and m.event_type='PAID_MAIL' "+
             "left join seckill_request_v2 q on q.request_id=o.request_id where o.id=?",
             (rs,n)->new State(rs.getObject(1)==null?null:Long.toString(rs.getLong(1)),rs.getString(2),rs.getString(4),
                 rs.getString(3)==null?"NOT_CREATED":rs.getString(3),
