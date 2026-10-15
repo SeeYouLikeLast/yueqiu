@@ -12,15 +12,19 @@ import org.junit.jupiter.api.*;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
+import org.springframework.data.redis.connection.lettuce.LettuceConnectionFactory;
+import org.springframework.data.redis.core.StringRedisTemplate;
+import com.hm.badminton.config.SeckillV2Properties;
 import static org.assertj.core.api.Assertions.*;
 
 class SeckillV2TradePaymentTest {
-    JdbcTemplate jdbc; MockPaymentService provider; SeckillV2PaymentService payments;
+    JdbcTemplate jdbc; MockPaymentService provider; SeckillV2PaymentService payments; SeckillV2RecoveryLedger recovery;
     final Instant now=Instant.now();
     @BeforeEach void setup() throws Exception {
         jdbc=SeckillV2SchemaTest.database(); var tx=new DataSourceTransactionManager(jdbc.getDataSource());
         var clock=new SeckillV2Clock(Clock.systemUTC());
         var ids=new SeckillV2IdAllocator(jdbc,tx);
+        recovery=new SeckillV2RecoveryLedger(jdbc,tx,clock,ids,new SeckillV2Properties());
         provider=new MockPaymentService(jdbc,tx,clock);
         payments=new SeckillV2PaymentService(jdbc,tx,clock,ids,provider,new SeckillV2MailTaskRepository(jdbc));
         jdbc.execute("create table users(id bigint primary key,email varchar(128))");
@@ -78,7 +82,7 @@ class SeckillV2TradePaymentTest {
     @Test void creatingPaymentIsRecoveredUsingItsOriginalMerchantNumber() {
         var t=LocalDateTime.now(ZoneOffset.UTC);
         jdbc.update("insert into seckill_payment_v2(id,order_id,merchant_payment_no,amount,currency,status,expire_at,created_at,updated_at) values(77,10,'SKPAY10',99.00,'CNY','CREATING',?,?,?)",t.plusMinutes(15),t,t);
-        new SeckillV2PaymentRecoveryService(jdbc,new SeckillV2Clock(Clock.systemUTC()),provider,payments).recoverDue(10);
+        new SeckillV2PaymentRecoveryService(jdbc,new SeckillV2Clock(Clock.systemUTC()),provider,payments,recovery).recoverDue(10);
         assertThat(provider.query("SKPAY10").status()).isEqualTo("CREATED");
         assertThat(state("seckill_payment_v2","status")).isEqualTo("WAITING");
         assertThat(count("seckill_payment_v2")).isEqualTo(1);
@@ -122,11 +126,38 @@ class SeckillV2TradePaymentTest {
         assertThat(jdbc.queryForObject("select next_notify_at from mock_payment_v2",LocalDateTime.class))
             .isBeforeOrEqualTo(LocalDateTime.now(ZoneOffset.UTC));
         var callback=new SeckillV2CallbackService(new ObjectMapper(),signer,provider,payments);
-        var notifications=new MockPaymentNotificationService(jdbc,new ObjectMapper(),new SeckillV2Clock(Clock.systemUTC()),signer,callback);
+        var notifications=new MockPaymentNotificationService(jdbc,new ObjectMapper(),new SeckillV2Clock(Clock.systemUTC()),signer,callback,recovery);
         notifications.deliverDue(10);notifications.deliverDue(10);
         assertThat(state("mock_payment_v2","notify_state")).isEqualTo("ACKED");
         assertThat(state("seckill_order_v2","status")).isEqualTo("PAID");
         assertThat(count("seckill_mail_task")).isEqualTo(1);
+    }
+    @Test void failedPaymentRecoveryPersistsSanitizedBackoffAndKeepsOrderHeld() {
+        var t=LocalDateTime.now(ZoneOffset.UTC);
+        jdbc.update("insert into seckill_payment_v2(id,order_id,merchant_payment_no,amount,currency,status,expire_at,created_at,updated_at) values(77,10,'SKPAY10',99.00,'CNY','CREATING',?,?,?)",t.plusMinutes(15),t,t);
+        var tx=new DataSourceTransactionManager(jdbc.getDataSource());var clock=new SeckillV2Clock(Clock.systemUTC());
+        var failing=new MockPaymentService(jdbc,tx,clock){@Override public Fact query(String no){throw new IllegalStateException("secret transport details");}};
+        var service=new SeckillV2PaymentRecoveryService(jdbc,clock,failing,payments,recovery);
+        service.recoverDue(10);
+        assertThat(state("seckill_order_v2","status")).isEqualTo("WAIT_PAY");
+        assertThat(state("seckill_reservation_v2","state")).isEqualTo("HELD");
+        assertThat(jdbc.queryForObject("select attempts from seckill_recovery_task where task_key='payment-reconcile:77'",Integer.class)).isEqualTo(1);
+        assertThat(jdbc.queryForObject("select last_error_code from seckill_recovery_task where task_key='payment-reconcile:77'",String.class)).isEqualTo("PAYMENT_PROVIDER_UNKNOWN");
+        assertThat(jdbc.queryForObject("select audit_note from seckill_recovery_task where task_key='payment-reconcile:77'",String.class)).doesNotContain("secret transport details");
+        var next=jdbc.queryForObject("select reconcile_next_at from seckill_payment_v2 where id=77",LocalDateTime.class);
+        assertThat(next).isAfter(clock.utcNow()).isBefore(clock.utcNow().plusSeconds(3));
+    }
+    @Test void failedProviderNotificationPersistsSanitizedBackoffWithoutLosingPaidFact() {
+        paid();jdbc.execute("alter table seckill_mail_task add constraint reject_mail check(order_id <> 10)");
+        var clock=new SeckillV2Clock(Clock.systemUTC());var signer=new PaymentCallbackSignature("mock-v1","test-secret",Clock.systemUTC());
+        var callback=new SeckillV2CallbackService(new ObjectMapper(),signer,provider,payments);
+        new MockPaymentNotificationService(jdbc,new ObjectMapper(),clock,signer,callback,recovery).deliverDue(10);
+        assertThat(state("mock_payment_v2","status")).isEqualTo("SUCCESS");
+        assertThat(state("seckill_order_v2","status")).isEqualTo("WAIT_PAY");
+        assertThat(jdbc.queryForObject("select attempts from seckill_recovery_task where task_key='payment-notify:SKPAY10'",Integer.class)).isEqualTo(1);
+        assertThat(jdbc.queryForObject("select last_error_code from seckill_recovery_task where task_key='payment-notify:SKPAY10'",String.class)).isEqualTo("PAYMENT_NOTIFY_FAILED");
+        assertThat(jdbc.queryForObject("select next_notify_at from mock_payment_v2 where merchant_payment_no='SKPAY10'",LocalDateTime.class))
+            .isAfter(clock.utcNow());
     }
     @Test void paidCallbackAfterReleaseQueuesOneRefundAndLeavesNewOwnerUntouched() {
         var fact=paid();
@@ -144,12 +175,104 @@ class SeckillV2TradePaymentTest {
         assertThat(state("seckill_refund_v2","status")).isEqualTo("SUCCESS");
         assertThat(count("mock_refund_v2")).isEqualTo(1);
     }
+    @Test void signedLateSuccessAfterActualCloseRecordsOneRefundWithoutRevivingResources() throws Exception {
+        provider.createOrGet(new MockPaymentService.CreateCommand("SKPAY10",10,1,new BigDecimal("99.00"),"CNY",now.plusSeconds(900)));
+        var tx=new DataSourceTransactionManager(jdbc.getDataSource());var clock=new SeckillV2Clock(Clock.systemUTC());
+        var close=new SeckillV2CloseService(jdbc,tx,clock,new SeckillV2IdAllocator(jdbc,tx),provider,payments,
+            new SeckillV2RecoveryLedger(jdbc,tx,clock,new SeckillV2IdAllocator(jdbc,tx),new SeckillV2Properties()));
+        assertThat(close.cancel(1,10)).isEqualTo("CLOSED");
+        assertThat(state("seckill_payment_v2","status")).isEqualTo("CLOSED");
+        assertThat(state("seckill_reservation_v2","state")).isEqualTo("RELEASED");
+        // 1、测试故障注入模拟渠道外部迟到的权威成功事实；正常 mock 状态机仍禁止 CLOSED→SUCCESS。
+        var paidAt=LocalDateTime.now(ZoneOffset.UTC).withNano(0);
+        jdbc.update("update mock_payment_v2 set status='SUCCESS',provider_trade_no='SKTRADELATE10',paid_at=?,callback_event_id='mock-paid:SKPAY10' where merchant_payment_no='SKPAY10'",paidAt);
+        assertThat(provider.query("SKPAY10").paidAt()).isEqualTo(paidAt);
+        jdbc.update("update seckill_qualification_v2 set status='HELD',owner_request_id='new-request',order_id=11 where activity_id=1");
+        var signature=new PaymentCallbackSignature("mock-v1","test-secret",Clock.systemUTC());
+        var callback=new SeckillV2CallbackService(new ObjectMapper(),signature,provider,payments);
+        byte[] body=new ObjectMapper().writeValueAsBytes(Map.of("eventId","mock-paid:SKPAY10","merchantPaymentNo","SKPAY10",
+            "providerTradeNo","SKTRADELATE10","amount","99.00","currency","CNY","status","SUCCESS",
+            "paidAt",SeckillV2Clock.toInstant(paidAt).toEpochMilli()));
+        long second=Instant.now().getEpochSecond();String nonce="00000000-0000-0000-0000-000000000012";
+        String mac=signature.sign(second,nonce,"POST","/internal/seckill/v2/payment-notifications",body);
+        assertThat(callback.notify("mock-v1",Long.toString(second),nonce,mac,body)).isEqualTo("CLOSED");
+        assertThat(callback.notify("mock-v1",Long.toString(second),nonce,mac,body)).isEqualTo("CLOSED");
+        assertThat(state("seckill_payment_v2","status")).isEqualTo("SUCCESS");
+        assertThat(count("seckill_payment_v2")).isEqualTo(1);
+        assertThat(count("seckill_refund_v2")).isEqualTo(1);
+        assertThat(count("seckill_mail_task")).isZero();
+        assertThat(state("seckill_qualification_v2","owner_request_id")).isEqualTo("new-request");
+        assertThat(jdbc.queryForObject("select available_stock from seckill_stock_v2",Integer.class)).isEqualTo(1);
+        new SeckillV2RefundService(jdbc,clock,provider).refundDue(10);
+        new SeckillV2RefundService(jdbc,clock,provider).refundDue(10);
+        assertThat(state("seckill_refund_v2","status")).isEqualTo("SUCCESS");
+        assertThat(count("mock_refund_v2")).isEqualTo(1);
+    }
+    @Test void missingEmailSkipsMailWithoutRollingBackPaidOrder() {
+        jdbc.update("update users set email=null where id=1");
+        assertThat(payments.confirmTrusted(paid())).isEqualTo("PAID");
+        assertThat(state("seckill_order_v2","status")).isEqualTo("PAID");
+        assertThat(count("seckill_mail_task")).isEqualTo(1);
+        assertThat(state("seckill_mail_task","delivery_state")).isEqualTo("SKIPPED");
+        assertThat(state("seckill_mail_task","last_error_code")).isEqualTo("EMAIL_MISSING");
+    }
+    @Test void invalidEmailSkipsMailWithoutRollingBackPaidOrder() {
+        jdbc.update("update users set email='not-an-address' where id=1");
+        assertThat(payments.confirmTrusted(paid())).isEqualTo("PAID");
+        assertThat(state("seckill_order_v2","status")).isEqualTo("PAID");
+        assertThat(count("seckill_mail_task")).isEqualTo(1);
+        assertThat(state("seckill_mail_task","delivery_state")).isEqualTo("SKIPPED");
+        assertThat(state("seckill_mail_task","last_error_code")).isEqualTo("EMAIL_INVALID");
+    }
+    @Test @EnabledIfSystemProperty(named="seckillV2.redis",matches="true")
+    void ownerReconcileIsAtomicallyLimitedPerUserAndGetStaysReadOnly() throws Exception {
+        var payment=payments.createPayment(1,10);long id=Long.parseLong(payment.paymentId());
+        var factory=new LettuceConnectionFactory("127.0.0.1",26379);factory.afterPropertiesSet();factory.start();
+        var redis=new StringRedisTemplate(factory);String key="sk:v2:payment:reconcile:u:1";
+        redis.delete(key);
+        try {
+            var settings=new SeckillV2Properties();settings.setReconcileCooldownSeconds(1);
+            var reconcile=new SeckillV2ReconcileService(payments,redis,settings);
+            assertThatThrownBy(()->reconcile.reconcile(2,id)).isInstanceOf(com.hm.badminton.common.BusinessException.class)
+                .extracting("code").isEqualTo(404);
+            assertThat(redis.hasKey(key)).isFalse();
+            var gate=new java.util.concurrent.CountDownLatch(1);
+            try(var executor=java.util.concurrent.Executors.newFixedThreadPool(8)) {
+                var calls=new java.util.ArrayList<java.util.concurrent.Future<Integer>>();
+                for(int i=0;i<8;i++)calls.add(executor.submit(()->{gate.await();try{reconcile.reconcile(1,id);return 200;}
+                    catch(com.hm.badminton.common.BusinessException e){return e.code();}}));
+                gate.countDown();
+                var outcomes=new java.util.ArrayList<Integer>();
+                for(var call:calls)outcomes.add(call.get(10,java.util.concurrent.TimeUnit.SECONDS));
+                assertThat(outcomes).filteredOn(x->x==200).hasSize(1);
+                assertThat(outcomes).filteredOn(x->x==429).hasSize(7);
+            }
+            assertThat(payments.getPayment(1,id).paymentId()).isEqualTo(payment.paymentId());
+            assertThatThrownBy(()->reconcile.reconcile(1,id)).isInstanceOf(com.hm.badminton.common.BusinessException.class)
+                .extracting("code").isEqualTo(429);
+            Thread.sleep(1100);
+            assertThat(reconcile.reconcile(1,id).paymentId()).isEqualTo(payment.paymentId());
+        } finally {redis.delete(key);factory.destroy();}
+    }
+    @Test @EnabledIfSystemProperty(named="seckillV2.redis",matches="true")
+    void reconcileFailsClosedOnRedisOutageWithoutLeakingOwnerExistence() {
+        var payment=payments.createPayment(1,10);long id=Long.parseLong(payment.paymentId());
+        var factory=new LettuceConnectionFactory("127.0.0.1",1);factory.afterPropertiesSet();factory.start();
+        try {
+            var reconcile=new SeckillV2ReconcileService(payments,new StringRedisTemplate(factory),new SeckillV2Properties());
+            assertThatThrownBy(()->reconcile.reconcile(2,id)).isInstanceOf(com.hm.badminton.common.BusinessException.class)
+                .extracting("code").isEqualTo(404);
+            assertThatThrownBy(()->reconcile.reconcile(1,id)).isInstanceOf(com.hm.badminton.common.BusinessException.class)
+                .extracting("code").isEqualTo(503);
+        } finally {factory.destroy();}
+    }
     @Test @EnabledIfSystemProperty(named="seckillV2.mysql",matches="true")
     void concurrentProviderPayAndUserCancelCannotBothConfirmAndRelease() throws Exception {
         provider.createOrGet(new MockPaymentService.CreateCommand("SKPAY10",10,1,new BigDecimal("99.00"),"CNY",now.plusSeconds(900)));
         var tx=new DataSourceTransactionManager(jdbc.getDataSource());var clock=new SeckillV2Clock(Clock.systemUTC());
         var ids=new SeckillV2IdAllocator(jdbc,tx);
-        var close=new SeckillV2CloseService(jdbc,tx,clock,ids,provider,payments);
+        var close=new SeckillV2CloseService(jdbc,tx,clock,ids,provider,payments,
+            new SeckillV2RecoveryLedger(jdbc,tx,clock,ids,new SeckillV2Properties()));
         var gate=new java.util.concurrent.CountDownLatch(1);
         try(var executor=java.util.concurrent.Executors.newFixedThreadPool(2)) {
             var paying=executor.submit(() -> {gate.await();try{payments.confirmTrusted(provider.confirm(1,"SKPAY10","00000000-0000-0000-0000-000000000011"));}catch(IllegalStateException expected){}return null;});

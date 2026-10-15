@@ -13,10 +13,10 @@ import org.springframework.web.bind.annotation.*;
 @RequestMapping("/seckill/v2")
 @ConditionalOnProperty(prefix="hm.seckill-v2",name="enabled",havingValue="true")
 public class SeckillV2PaymentController {
-    private final SeckillV2PaymentService payments;private final SeckillV2CloseService close;
+    private final SeckillV2PaymentService payments;private final SeckillV2ReconcileService reconcile;private final SeckillV2CloseService close;
     private final SeckillV2QueryService query;private final UserContext users;
-    public SeckillV2PaymentController(SeckillV2PaymentService payments,SeckillV2CloseService close,SeckillV2QueryService query,UserContext users){
-        this.payments=payments;this.close=close;this.query=query;this.users=users;
+    public SeckillV2PaymentController(SeckillV2PaymentService payments,SeckillV2ReconcileService reconcile,SeckillV2CloseService close,SeckillV2QueryService query,UserContext users){
+        this.payments=payments;this.reconcile=reconcile;this.close=close;this.query=query;this.users=users;
     }
     @PostMapping("/orders/{orderId}/payments")
     public ResponseEntity<ApiResponse<?>> create(@PathVariable long orderId,@RequestBody JsonNode body){
@@ -27,7 +27,7 @@ public class SeckillV2PaymentController {
     public ApiResponse<?> get(@PathVariable long paymentId){return ApiResponse.ok(payments.getPayment(users.requireUserId(),paymentId));}
     @PostMapping("/payments/{paymentId}/reconcile")
     public ApiResponse<?> reconcile(@PathVariable long paymentId,@RequestBody JsonNode body){
-        empty(body);return ApiResponse.ok(payments.reconcile(users.requireUserId(),paymentId));
+        empty(body);return ApiResponse.ok(reconcile.reconcile(users.requireUserId(),paymentId));
     }
     @PostMapping("/orders/{orderId}/cancel")
     public ResponseEntity<ApiResponse<?>> cancel(@PathVariable long orderId,@RequestBody JsonNode body){

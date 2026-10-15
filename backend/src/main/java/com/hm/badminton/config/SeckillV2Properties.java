@@ -23,6 +23,7 @@ public class SeckillV2Properties {
     @Min(60) private int mailRedriveAfterSeconds = 60;
     @Min(1) @Max(8) private int mailMaxSendAttempts = 8;
     @Min(1) @Max(300) private int retryMaxSeconds = 300;
+    @Min(1) @Max(60) private int reconcileCooldownSeconds = 1;
     private boolean mockPaymentEnabled = true;
     @NotBlank private String mockPaymentKeyId = "mock-v1";
     private String mockPaymentSecret;

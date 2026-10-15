@@ -17,9 +17,10 @@ public class SeckillV2CloseService {
     private record Order(long id,String requestId,long userId,int type,long activityId,String status,LocalDateTime expireAt,String reason) {}
     private final JdbcTemplate jdbc;private final TransactionTemplate transaction;private final SeckillV2Clock clock;
     private final SeckillV2IdAllocator ids;private final MockPaymentService provider;private final SeckillV2PaymentService payments;
+    private final SeckillV2RecoveryLedger recovery;
     public SeckillV2CloseService(JdbcTemplate jdbc,PlatformTransactionManager manager,SeckillV2Clock clock,
-        SeckillV2IdAllocator ids,MockPaymentService provider,SeckillV2PaymentService payments){
-        this.jdbc=jdbc;this.transaction=new TransactionTemplate(manager);this.clock=clock;this.ids=ids;this.provider=provider;this.payments=payments;
+        SeckillV2IdAllocator ids,MockPaymentService provider,SeckillV2PaymentService payments,SeckillV2RecoveryLedger recovery){
+        this.jdbc=jdbc;this.transaction=new TransactionTemplate(manager);this.clock=clock;this.ids=ids;this.provider=provider;this.payments=payments;this.recovery=recovery;
     }
     public String cancel(long user,long orderId) {
         Order o=order(orderId,false);if(o==null || o.userId()!=user) throw new BusinessException(404,"订单不存在");
@@ -43,12 +44,12 @@ public class SeckillV2CloseService {
         try {
             // 1、支付端查关必须在短事务提交之后；任何未知结果保留 CLOSING 和所有资源。
             fact=provider.closeOrSeal(SeckillV2Ids.paymentNo(orderId));
-        } catch(RuntimeException e) {defer(orderId);return "CLOSING";}
-        if(fact==null){defer(orderId);return "CLOSING";}
+        } catch(RuntimeException e) {defer(orderId,"PROVIDER_CLOSE_UNKNOWN");return "CLOSING";}
+        if(fact==null){defer(orderId,"PROVIDER_CLOSE_UNKNOWN");return "CLOSING";}
         if("SUCCESS".equals(fact.status()))return payments.confirmTrusted(fact);
-        if(!"CLOSED".equals(fact.status())){defer(orderId);return "CLOSING";}
+        if(!"CLOSED".equals(fact.status())){defer(orderId,"PROVIDER_CLOSE_UNKNOWN");return "CLOSING";}
         long paymentId=ids.nextId();
-        return transaction.execute(tx -> {
+        String outcome=transaction.execute(tx -> {
             Order snapshot=order(orderId,false);if(snapshot==null)throw new IllegalStateException("close order vanished");
             lockRequest(snapshot.requestId());Order o=order(orderId,true);
             if("CLOSED".equals(o.status()) || "PAID".equals(o.status()))return o.status();
@@ -71,11 +72,14 @@ public class SeckillV2CloseService {
             require(jdbc.update("update seckill_request_v2 set redis_action='RELEASE',redis_sync_state='PENDING',redis_next_retry_at=?,updated_at=? where request_id=? and status='ORDER_CREATED' and redis_action in ('NONE','RELEASE')",now,now,o.requestId()));
             return "CLOSED";
         });
+        recovery.resolved("timeout-close:"+orderId);
+        return outcome;
     }
-    private void defer(long orderId) {
-        LocalDateTime now=clock.utcNow();
-        jdbc.update("update seckill_order_v2 set close_next_retry_at=?,updated_at=? where id=? and status='CLOSING'",
-            now.plusSeconds(5),now,orderId);
+    private void defer(long orderId,String errorCode) {
+        recovery.defer("timeout-close:"+orderId,"TIMEOUT",Long.toString(orderId),"CLOSING",errorCode,next->{
+            if(jdbc.update("update seckill_order_v2 set close_next_retry_at=?,timeout_next_publish_at=?,updated_at=? where id=? and status='CLOSING'",
+                next,next,clock.utcNow(),orderId)!=1)throw new IllegalStateException("close recovery state changed");
+        });
     }
     private Order order(long id,boolean lock) {
         List<Order> rows=jdbc.query("select id,request_id,user_id,type,activity_id,status,pay_expire_at,close_reason from seckill_order_v2 where id=?"+(lock?" for update":""),
