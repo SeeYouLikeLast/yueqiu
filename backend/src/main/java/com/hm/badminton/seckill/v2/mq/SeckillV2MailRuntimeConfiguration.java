@@ -1,7 +1,6 @@
 package com.hm.badminton.seckill.v2.mq;
 
 import com.hm.badminton.config.SeckillV2Properties;
-import java.util.HashMap;
 import org.apache.rocketmq.spring.annotation.RocketMQMessageListenerBeanPostProcessor.AnnotationEnhancer;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.autoconfigure.mail.MailProperties;
@@ -19,11 +18,10 @@ public class SeckillV2MailRuntimeConfiguration {
     public AnnotationEnhancer seckillV2MailConsumerConcurrency(SeckillV2Properties settings){
         return (attributes,element)->{
             if(element!=SeckillV2MailConsumer.class)return attributes;
-            // 2、starter 2.3.1 在注册容器前增强注解；最小/最大线程数必须同时采用已校验的 v2 配置。
-            var tuned=new HashMap<>(attributes);
-            tuned.put("consumeThreadNumber",settings.getMailConsumerConcurrency());
-            tuned.put("consumeThreadMax",settings.getMailConsumerConcurrency());
-            return tuned;
+            // 2、starter 2.3.1 的组合增强器忽略返回 Map；必须原位修改共享属性，最小/最大线程数才会进容器。
+            attributes.put("consumeThreadNumber",settings.getMailConsumerConcurrency());
+            attributes.put("consumeThreadMax",settings.getMailConsumerConcurrency());
+            return attributes;
         };
     }
 }

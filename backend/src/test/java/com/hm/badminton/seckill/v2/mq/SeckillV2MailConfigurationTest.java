@@ -3,7 +3,7 @@ package com.hm.badminton.seckill.v2.mq;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.hm.badminton.config.SeckillV2Properties;
 import org.apache.rocketmq.spring.annotation.RocketMQMessageListener;
-import org.apache.rocketmq.spring.annotation.RocketMQMessageListenerBeanPostProcessor.AnnotationEnhancer;
+import org.apache.rocketmq.spring.annotation.RocketMQMessageListenerBeanPostProcessor;
 import org.apache.rocketmq.spring.support.DefaultRocketMQListenerContainer;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.autoconfigure.AutoConfigurations;
@@ -14,7 +14,6 @@ import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.mail.javamail.JavaMailSender;
 import org.springframework.test.util.ReflectionTestUtils;
-import org.springframework.core.annotation.AnnotationUtils;
 import static org.assertj.core.api.Assertions.*;
 
 class SeckillV2MailConfigurationTest {
@@ -48,14 +47,24 @@ class SeckillV2MailConfigurationTest {
     @Test void nondefaultMailConcurrencyReachesRocketMqContainerMinimumAndMaximum() {
         runner.withPropertyValues("hm.seckill-v2.mail-consumer-concurrency=3").run(context->{
             assertThat(context).hasNotFailed();
+            // 1、走 starter 的组合增强器，覆盖其丢弃单个增强器返回 Map 的真实路径。
+            var postProcessor=new RocketMQMessageListenerBeanPostProcessor();
+            postProcessor.setApplicationContext(context);
+            ReflectionTestUtils.invokeMethod(postProcessor,"buildEnhancer");
             var original=SeckillV2MailConsumer.class.getAnnotation(RocketMQMessageListener.class);
-            var attributes=AnnotationUtils.getAnnotationAttributes(original);
-            var tuned=context.getBean(AnnotationEnhancer.class).apply(attributes,SeckillV2MailConsumer.class);
-            var effective=AnnotationUtils.synthesizeAnnotation(tuned,RocketMQMessageListener.class,null);
+            RocketMQMessageListener effective=ReflectionTestUtils.invokeMethod(postProcessor,"enhance",SeckillV2MailConsumer.class,original);
             var container=new DefaultRocketMQListenerContainer();
             container.setRocketMQMessageListener(effective);
             assertThat(container.getConsumeThreadNumber()).isEqualTo(3);
             assertThat(container.getConsumeThreadMax()).isEqualTo(3);
+
+            // 2、增强只作用于 v2 邮件消费者，不改写其他 RocketMQ 消费者的默认线程数。
+            var nonMail=SeckillV2CreateConsumer.class.getAnnotation(RocketMQMessageListener.class);
+            RocketMQMessageListener nonMailEffective=ReflectionTestUtils.invokeMethod(postProcessor,"enhance",SeckillV2CreateConsumer.class,nonMail);
+            var nonMailContainer=new DefaultRocketMQListenerContainer();
+            nonMailContainer.setRocketMQMessageListener(nonMailEffective);
+            assertThat(nonMailContainer.getConsumeThreadNumber()).isEqualTo(nonMail.consumeThreadNumber());
+            assertThat(nonMailContainer.getConsumeThreadMax()).isEqualTo(nonMail.consumeThreadMax());
         });
     }
     @Configuration(proxyBeanMethods=false)
