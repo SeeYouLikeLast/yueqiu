@@ -31,7 +31,8 @@ public record PaidMailMessage(String taskId,String orderId,long occurredAt) {
                     !root.path("data").path("orderId").isTextual()||root.path("data").size()!=2)
                     throw new IllegalArgumentException("invalid MQ3 envelope");
                 var message=new PaidMailMessage(root.path("data").path("taskId").asText(),root.path("data").path("orderId").asText(),root.path("occurredAt").asLong());
-                if(!message.eventId().equals(root.path("eventId").asText())||!message.taskId().equals(root.path("traceId").asText()))
+                // 1、traceId 只用于关联日志；业务身份由 eventId 与 taskId/orderId 约束，不要求两者相等。
+                if(!message.eventId().equals(root.path("eventId").asText()))
                     throw new IllegalArgumentException("MQ3 identity conflict");
                 return message;
             }catch(IllegalArgumentException e){throw e;}
