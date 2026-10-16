@@ -1,0 +1,323 @@
+import { effectScope, ref } from 'vue'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { useSeckillCheckout } from '../src/composables/useSeckillCheckout'
+import { seckillApi } from '../src/api/seckill'
+
+const hugeId = '9223372036854775806'
+const request = (patch = {}) => ({ requestId: '00000000-0000-4000-8000-000000000001', type: 2, activityId: hugeId,
+  state: 'QUEUING', orderId: null, reasonCode: null, admissionExpireAt: 40000, pollAfterMs: 1000, serverTime: 10000, releasePending: false, ...patch })
+const order = (patch = {}) => ({ orderId: hugeId, orderNo: `SK${hugeId}`, requestId: request().requestId, type: 2,
+  activityId: hugeId, productId: hugeId, inventoryId: null, productName: '球拍', quantity: 1, amount: '99.00', currency: 'CNY',
+  status: 'WAIT_PAY', payExpireAt: 25000, paidAt: null, closedAt: null, closeReason: null, canPay: true,
+  paymentId: null, paymentStatus: null, refundStatus: null, emailStatus: 'NOT_CREATED', releasePending: false, createdAt: 10000, serverTime: 10000, ...patch })
+const payment = (patch = {}) => ({ paymentId: hugeId, orderId: hugeId, merchantPaymentNo: `SKPAY${hugeId}`, amount: '99.00',
+  currency: 'CNY', status: 'WAITING', providerStatus: null, expireAt: 25000, paidAt: null, canConfirm: true, cashierMode: 'MOCK', serverTime: 10000, ...patch })
+const scopes: ReturnType<typeof effectScope>[] = []
+function setup(enabled = true) {
+  localStorage.setItem('hm_badminton_token', 'user-a')
+  const session = ref('user-a')
+  const scope = effectScope(); scopes.push(scope)
+  const checkout = scope.run(() => useSeckillCheckout(session, { enabled }))!
+  return { checkout, session, scope }
+}
+let routes: (url: string, init: RequestInit) => unknown
+let history: { url: string; init: RequestInit }[]
+function storage() {
+  const values = new Map<string, string>()
+  return { getItem: (k: string) => values.get(k) ?? null, setItem: (k: string, v: string) => values.set(k, v), removeItem: (k: string) => values.delete(k) }
+}
+beforeEach(() => {
+  vi.useFakeTimers(); vi.setSystemTime(1000); history = []
+  vi.stubGlobal('localStorage', storage()); vi.stubGlobal('sessionStorage', storage())
+  vi.stubGlobal('document', { hidden: false })
+  let uuid = 0
+  vi.stubGlobal('crypto', { randomUUID: () => `00000000-0000-4000-8000-${String(++uuid).padStart(12, '0')}` })
+  routes = () => { throw new Error('unexpected request') }
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit = {}) => {
+    history.push({ url, init })
+    const data = await routes(url, init)
+    if (data instanceof Response) return data
+    return new Response(JSON.stringify({ code: 0, message: 'ok', data }), { status: 202 })
+  }))
+})
+afterEach(() => { scopes.splice(0).forEach(s => s.stop()); vi.useRealTimers(); vi.unstubAllGlobals() })
+
+describe('v2 checkout state and network contracts', () => {
+  it('keeps the UUID and string ID after transport uncertainty and a missing request', async () => {
+    let submits = 0
+    routes = (url, init) => {
+      if (init.method === 'POST') { if (++submits === 1) throw new TypeError('offline'); return request() }
+      if (url.includes('/requests/')) throw new Error('请求不存在')
+    }
+    const { checkout } = setup()
+    await checkout.start(2, hugeId)
+    const original = JSON.parse(history[0].init.body as string).requestId
+    expect(checkout.error.value).toContain('offline')
+    expect(checkout.modalVisible.value).toBe(false)
+    await vi.advanceTimersByTimeAsync(1000)
+    await checkout.retry()
+    const submitted = history.filter(h => h.init.method === 'POST')
+    expect(submitted.map(h => JSON.parse(h.init.body as string).requestId)).toEqual([original, original])
+    expect(submitted[1].url).toBe(`/api/seckill/v2/2/${hugeId}/requests`)
+    expect(checkout.request.value?.state).toBe('QUEUING')
+  })
+
+  it('waits for the real order before opening cashier and stops on a terminal order', async () => {
+    let polls = 0
+    routes = (url, init) => init.method === 'POST' ? request() : url.includes('/requests/')
+      ? request({ state: 'ORDER_CREATED', orderId: hugeId }) : order({ status: ++polls === 1 ? 'WAIT_PAY' : 'PAID', canPay: polls === 1 })
+    const { checkout } = setup()
+    await checkout.start(2, hugeId)
+    expect(checkout.modalVisible.value).toBe(false)
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(checkout.order.value?.orderId).toBe(hugeId)
+    expect(checkout.modalVisible.value).toBe(true)
+    await vi.advanceTimersByTimeAsync(3000)
+    expect(checkout.order.value?.status).toBe('PAID')
+    const count = history.length
+    await vi.advanceTimersByTimeAsync(10000)
+    expect(history).toHaveLength(count)
+  })
+
+  it('uses server offset and payExpireAt, and gates confirm by server permission', async () => {
+    routes = url => url.includes('/payments') ? payment({ canConfirm: false }) : order()
+    const { checkout } = setup()
+    await checkout.openOrder(hugeId)
+    expect(checkout.remainingMs.value).toBe(15000)
+    await checkout.createPayment()
+    expect(checkout.canConfirm.value).toBe(false)
+    await checkout.confirm()
+    expect(history.some(h => h.url.includes('/mock-payments/'))).toBe(false)
+    await vi.advanceTimersByTimeAsync(16000)
+    expect(checkout.remainingMs.value).toBe(0)
+    expect(checkout.canConfirm.value).toBe(false)
+  })
+
+  it('aborts in-flight work and discards stale results on user switch and unmount', async () => {
+    let resolve!: (value: unknown) => void
+    routes = () => new Promise(r => { resolve = r })
+    const { checkout, session, scope } = setup()
+    const opening = checkout.openOrder(hugeId)
+    const signal = history[0].init.signal!
+    session.value = 'user-b'
+    expect(signal.aborted).toBe(true)
+    resolve(order())
+    await opening
+    expect(checkout.order.value).toBeNull()
+    expect(checkout.modalVisible.value).toBe(false)
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(history).toHaveLength(1)
+    localStorage.setItem('hm_badminton_token', 'user-b')
+    const again = checkout.openOrder(hugeId)
+    scope.stop()
+    expect(history[1].init.signal?.aborted).toBe(true)
+    resolve(order()); await again
+    expect(checkout.order.value).toBeNull()
+  })
+
+  it('closing the modal keeps order alive; explicit cancellation polls through resource release', async () => {
+    let released = false
+    routes = (url, init) => url.endsWith('/cancel') ? order({ status: 'CLOSING', canPay: false, releasePending: true })
+      : init.method === 'GET' && released ? order({ status: 'CLOSED', canPay: false, releasePending: false }) : order()
+    const { checkout } = setup()
+    await checkout.openOrder(hugeId)
+    checkout.closeModal()
+    expect(checkout.modalVisible.value).toBe(false)
+    expect(history.some(h => h.url.endsWith('/cancel'))).toBe(false)
+    await checkout.cancel()
+    expect(checkout.order.value?.status).toBe('CLOSING')
+    expect(JSON.parse(history.find(h => h.url.endsWith('/cancel'))!.init.body as string)).toEqual({})
+    released = true
+    await vi.advanceTimersByTimeAsync(3000)
+    expect(checkout.order.value?.status).toBe('CLOSED')
+    const count = history.length
+    await vi.advanceTimersByTimeAsync(10000)
+    expect(history).toHaveLength(count)
+  })
+
+  it('reuses payment attempt UUID and does not turn provider SUCCESS into order PAID or mail SENT', async () => {
+    let confirms = 0
+    routes = (url, init) => url.includes('/mock-payments/') ? (++confirms === 1 ? Promise.reject(new TypeError('offline'))
+      : { merchantPaymentNo: payment().merchantPaymentNo, providerStatus: 'SUCCESS', paidAt: 10000, orderStatus: null, message: '已记录' })
+      : url.includes('/payments') ? payment() : order({ paymentId: hugeId, paymentStatus: 'WAITING', emailStatus: 'WAITING', refundStatus: 'PENDING' })
+    const { checkout } = setup()
+    await checkout.openOrder(hugeId); await checkout.createPayment()
+    await checkout.confirm(); await checkout.confirm()
+    const confirmsSent = history.filter(h => h.url.includes('/mock-payments/'))
+    expect(JSON.parse(confirmsSent[0].init.body as string).attemptId).toBe(JSON.parse(confirmsSent[1].init.body as string).attemptId)
+    expect(checkout.order.value?.status).toBe('WAIT_PAY')
+    expect(checkout.order.value?.emailStatus).toBe('WAITING')
+    expect(checkout.order.value?.refundStatus).toBe('PENDING')
+    expect(checkout.canConfirm.value).toBe(false)
+  })
+
+  it('does not overlap a slow poll and stops request polling on FAILED', async () => {
+    let finish!: (value: unknown) => void
+    routes = (_, init) => init.method === 'POST' ? request() : new Promise(r => { finish = r })
+    const { checkout } = setup()
+    await checkout.start(2, hugeId)
+    await vi.advanceTimersByTimeAsync(1000)
+    await vi.advanceTimersByTimeAsync(10000)
+    expect(history).toHaveLength(2)
+    finish(request({ state: 'FAILED', reasonCode: 'SOLD_OUT' }))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(checkout.request.value?.state).toBe('FAILED')
+    await vi.advanceTimersByTimeAsync(10000)
+    expect(history).toHaveLength(2)
+  })
+
+  it('restores the original uncertain request after refresh and isolates another session', async () => {
+    routes = () => { throw new TypeError('offline') }
+    const first = setup()
+    await first.checkout.start(2, hugeId)
+    first.scope.stop()
+    const restored = setup()
+    expect(restored.checkout.hasAttempt.value).toBe(true)
+    await restored.checkout.retry()
+    expect(JSON.parse(history[1].init.body as string).requestId).toBe('00000000-0000-4000-8000-000000000001')
+    restored.session.value = 'another-user'
+    expect(restored.checkout.hasAttempt.value).toBe(false)
+    expect(restored.checkout.request.value).toBeNull()
+  })
+
+  it('loads an existing payment so a closing order can be reconciled without creating a payment', async () => {
+    routes = url => url.includes('/payments/') ? payment({ canConfirm: false })
+      : order({ status: 'CLOSING', canPay: false, paymentId: hugeId })
+    const { checkout } = setup()
+    await checkout.openOrder(hugeId)
+    expect(checkout.payment.value?.paymentId).toBe(hugeId)
+    expect(checkout.canReconcile.value).toBe(true)
+    await checkout.reconcile()
+    expect(history.some(h => h.url.endsWith('/reconcile') && h.init.body === '{}')).toBe(true)
+    expect(checkout.canReconcile.value).toBe(false)
+  })
+
+  it('keeps polling a CLOSED order until resource release is confirmed', async () => {
+    let reads = 0
+    routes = () => order({ status: 'CLOSED', canPay: false, releasePending: ++reads === 1 })
+    const { checkout } = setup()
+    await checkout.openOrder(hugeId)
+    expect(checkout.hasAttempt.value).toBe(true)
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(checkout.order.value?.releasePending).toBe(false)
+    expect(checkout.hasAttempt.value).toBe(false)
+    await vi.advanceTimersByTimeAsync(10000)
+    expect(history).toHaveLength(2)
+  })
+
+  it('slows down polling on a hidden page and stops on logout', async () => {
+    vi.stubGlobal('document', { hidden: true })
+    routes = () => request()
+    const { checkout, session } = setup()
+    await checkout.start(2, hugeId)
+    await vi.advanceTimersByTimeAsync(9999)
+    expect(history).toHaveLength(1)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(history).toHaveLength(2)
+    session.value = ''
+    await vi.advanceTimersByTimeAsync(30000)
+    expect(history).toHaveLength(2)
+    expect(checkout.hasAttempt.value).toBe(false)
+  })
+
+  it('honors a longer server request polling hint', async () => {
+    routes = () => request({ pollAfterMs: 5000 })
+    const { checkout } = setup()
+    await checkout.start(2, hugeId)
+    await vi.advanceTimersByTimeAsync(4999)
+    expect(history).toHaveLength(1)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(history).toHaveLength(2)
+  })
+
+  it('discards an old order page after a session switch', async () => {
+    let finish!: (value: unknown) => void
+    routes = () => new Promise(r => { finish = r })
+    const { checkout, session } = setup()
+    const loading = checkout.loadOrders(2)
+    session.value = 'user-b'
+    expect(history[0].init.signal?.aborted).toBe(true)
+    finish({ records: [order()], total: 1, page: 1, size: 20 })
+    await loading
+    expect(checkout.orders.value[2]).toEqual([])
+    expect(checkout.totals.value[2]).toBe(0)
+  })
+
+  it('stops polling when authentication expires without discarding the retry identity', async () => {
+    routes = () => request()
+    const { checkout } = setup()
+    await checkout.start(2, hugeId)
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ code: 401, message: '请先登录', data: null }), { status: 401 })))
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(checkout.error.value).toContain('请先登录')
+    expect(checkout.hasAttempt.value).toBe(false)
+    const count = vi.mocked(fetch).mock.calls.length
+    await vi.advanceTimersByTimeAsync(10000)
+    expect(vi.mocked(fetch).mock.calls.length).toBe(count)
+    const restored = setup()
+    expect(restored.checkout.hasAttempt.value).toBe(true)
+  })
+
+  it.each([429, 503])('keeps order uncertain and waits after reconcile HTTP %s', async status => {
+    routes = url => url.endsWith('/reconcile') ? new Response(JSON.stringify({ code: status, message: '请稍后重试', data: null }), { status })
+      : url.includes('/payments/') ? payment({ status: 'CREATING', canConfirm: false }) : order({ paymentId: hugeId })
+    const { checkout } = setup()
+    await checkout.openOrder(hugeId)
+    await checkout.reconcile()
+    expect(checkout.error.value).toBe('请稍后重试')
+    expect(checkout.order.value?.status).toBe('WAIT_PAY')
+    expect(checkout.canReconcile.value).toBe(false)
+    const sent = history.length
+    await checkout.reconcile()
+    expect(history).toHaveLength(sent)
+    await vi.advanceTimersByTimeAsync(3000)
+    expect(checkout.canReconcile.value).toBe(true)
+  })
+
+  it('fails closed before the next poll if live token changes without reactive session notification', async () => {
+    routes = () => request()
+    const { checkout } = setup()
+    await checkout.start(2, hugeId)
+    localStorage.setItem('hm_badminton_token', 'user-b')
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(history).toHaveLength(1)
+    expect(checkout.request.value).toBeNull()
+    expect(checkout.hasAttempt.value).toBe(false)
+    expect(checkout.error.value).toContain('登录状态已变化')
+    await checkout.start(2, hugeId)
+    await checkout.openOrder(hugeId)
+    await checkout.loadOrders(2)
+    expect(history).toHaveLength(1)
+  })
+
+  it('discards in-flight results when live token changes before reactive session notification', async () => {
+    let finish!: (value: unknown) => void
+    routes = () => new Promise(r => { finish = r })
+    const { checkout } = setup()
+    const opening = checkout.openOrder(hugeId)
+    localStorage.setItem('hm_badminton_token', 'user-b')
+    finish(order())
+    await opening
+    expect(checkout.order.value).toBeNull()
+    expect(checkout.modalVisible.value).toBe(false)
+    expect(history[0].init.signal?.aborted).toBe(true)
+    await vi.advanceTimersByTimeAsync(10000)
+    expect(history).toHaveLength(1)
+  })
+
+  it('disabled feature makes no checkout calls', async () => {
+    const { checkout } = setup(false)
+    await checkout.start(2, hugeId); await checkout.openOrder(hugeId); await checkout.loadOrders(2)
+    expect(history).toHaveLength(0)
+  })
+
+  it('uses empty JSON for payment/reconcile and keeps paginated string order IDs', async () => {
+    routes = url => url.includes('/orders?') ? { records: [order()], total: 25, page: 2, size: 20 } : payment()
+    const page = await seckillApi.orders(2, 2, new AbortController().signal)
+    expect(page.records[0].orderId).toBe(hugeId)
+    expect(history[0].url).toBe('/api/seckill/v2/orders?type=2&page=2&size=20')
+    await seckillApi.createPayment(hugeId)
+    await seckillApi.reconcile(hugeId)
+    expect(history.slice(1).map(h => h.init.body)).toEqual(['{}', '{}'])
+  })
+})
