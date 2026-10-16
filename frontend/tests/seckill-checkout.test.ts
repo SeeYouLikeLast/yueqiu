@@ -43,6 +43,116 @@ beforeEach(() => {
 afterEach(() => { scopes.splice(0).forEach(s => s.stop()); vi.useRealTimers(); vi.unstubAllGlobals() })
 
 describe('v2 checkout state and network contracts', () => {
+  it.each(['ACTIVITY_WINDOW_CLOSED', 'SOLD_OUT', 'REQUEST_ID_CONFLICT'])('submit 409 %s unlocks the tab and persisted recovery without releasing server resources', async reason => {
+    const otherActivity = '9223372036854775805'
+    routes = (url, init) => init.method === 'POST'
+      ? new Response(JSON.stringify({ code: 409, message: reason, data: null }), { status: 409 })
+      : order({ status: 'PAID', canPay: false })
+    const first = setup()
+    await first.checkout.start(2, hugeId)
+    expect(first.checkout.error.value).toBe(reason)
+    expect(first.checkout.hasAttempt.value).toBe(false)
+    await vi.advanceTimersByTimeAsync(10000)
+    expect(history).toHaveLength(1)
+    first.scope.stop()
+    const restored = setup()
+    expect(restored.checkout.hasAttempt.value).toBe(false)
+    await restored.checkout.openOrder(hugeId)
+    expect(restored.checkout.order.value?.status).toBe('PAID')
+    expect(restored.checkout.modalVisible.value).toBe(true)
+    restored.checkout.closeModal()
+    routes = (_, init) => request({ activityId: otherActivity, requestId: JSON.parse(init.body as string).requestId })
+    await restored.checkout.start(2, otherActivity)
+    expect(restored.checkout.request.value?.activityId).toBe(otherActivity)
+    expect(history[2].url).toBe(`/api/seckill/v2/2/${otherActivity}/requests`)
+    expect(JSON.parse(history[2].init.body as string).requestId).toBe('00000000-0000-4000-8000-000000000002')
+    expect(history.some(h => h.url.endsWith('/cancel'))).toBe(false)
+  })
+
+  it.each([404, 503])('preserves original UUID for ambiguous submit HTTP %s and lookup 404 across refresh', async status => {
+    routes = (_, init) => new Response(JSON.stringify({ code: init.method === 'POST' ? status : 404, message: '结果待核实', data: null }),
+      { status: init.method === 'POST' ? status : 404 })
+    const first = setup()
+    await first.checkout.start(2, hugeId)
+    await vi.advanceTimersByTimeAsync(1000)
+    await first.checkout.retry()
+    expect(first.checkout.hasAttempt.value).toBe(true)
+    first.scope.stop()
+    const restored = setup()
+    expect(restored.checkout.hasAttempt.value).toBe(true)
+    await restored.checkout.retry()
+    const posts = history.filter(h => h.init.method === 'POST')
+    expect(posts.map(h => JSON.parse(h.init.body as string).requestId)).toEqual([
+      '00000000-0000-4000-8000-000000000001', '00000000-0000-4000-8000-000000000001', '00000000-0000-4000-8000-000000000001'
+    ])
+  })
+
+  it('adopts the existing owner request for the next poll and refresh recovery until an order exists', async () => {
+    const canonical = '00000000-0000-4000-8000-000000000099'
+    let created = false
+    routes = (url, init) => {
+      if (init.method === 'POST') return request({ requestId: canonical })
+      if (url.endsWith(`/requests/${canonical}`)) return request({ requestId: canonical,
+        state: created ? 'ORDER_CREATED' : 'CONFIRMING', orderId: created ? hugeId : null })
+      if (url.includes('/requests/')) return new Response(JSON.stringify({ code: 404, message: '请求不存在', data: null }), { status: 404 })
+      return order({ requestId: canonical })
+    }
+    const first = setup()
+    await first.checkout.start(2, hugeId)
+    expect(first.checkout.request.value?.requestId).toBe(canonical)
+    expect(first.checkout.modalVisible.value).toBe(false)
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(history[1].url).toBe(`/api/seckill/v2/2/${hugeId}/requests/${canonical}`)
+    expect(first.checkout.request.value?.state).toBe('CONFIRMING')
+    first.scope.stop()
+    const restored = setup()
+    expect(restored.checkout.hasAttempt.value).toBe(true)
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(history[2].url).toBe(`/api/seckill/v2/2/${hugeId}/requests/${canonical}`)
+    expect(restored.checkout.modalVisible.value).toBe(false)
+    created = true
+    await vi.advanceTimersByTimeAsync(1500)
+    expect(restored.checkout.order.value?.requestId).toBe(canonical)
+    expect(restored.checkout.modalVisible.value).toBe(true)
+  })
+
+  it('drops a payment-attempt association when a different canonical request is adopted', async () => {
+    const canonical = '00000000-0000-4000-8000-000000000099'
+    const oldPaymentAttempt = '00000000-0000-4000-8000-000000000042'
+    vi.spyOn(sessionStorage, 'getItem').mockReturnValueOnce(JSON.stringify({ type: 2, activityId: hugeId,
+      requestId: '00000000-0000-4000-8000-000000000001', attemptId: oldPaymentAttempt }))
+    routes = (url, init) => url.includes('/mock-payments/') ? { merchantPaymentNo: payment().merchantPaymentNo,
+      providerStatus: 'SUCCESS', paidAt: 10000, orderStatus: null, message: '已记录' }
+      : url.endsWith('/payments') ? payment()
+      : url.includes('/requests') ? request({ requestId: canonical, state: init.method === 'POST' ? 'QUEUING' : 'ORDER_CREATED',
+        orderId: init.method === 'POST' ? null : hugeId }) : order({ requestId: canonical })
+    const { checkout } = setup()
+    await checkout.retry()
+    await vi.advanceTimersByTimeAsync(1000)
+    await checkout.createPayment()
+    await checkout.confirm()
+    const confirmation = history.find(h => h.url.includes('/mock-payments/'))!
+    expect(JSON.parse(confirmation.init.body as string).attemptId).toBe('00000000-0000-4000-8000-000000000001')
+    expect(JSON.parse(confirmation.init.body as string).attemptId).not.toBe(oldPaymentAttempt)
+  })
+
+  it.each([{ type: 1, activityId: hugeId }, { type: 2, activityId: '9223372036854775805' },
+    { type: 2, activityId: hugeId, requestId: 'invalid-uuid' }])('rejects an invalid canonical receipt association: %j', async association => {
+    routes = () => request({ ...association, requestId: association.requestId || '00000000-0000-4000-8000-000000000099', state: 'ORDER_CREATED', orderId: hugeId })
+    const first = setup()
+    await first.checkout.start(2, hugeId)
+    expect(first.checkout.request.value).toBeNull()
+    expect(first.checkout.order.value).toBeNull()
+    expect(first.checkout.modalVisible.value).toBe(false)
+    expect(first.checkout.hasAttempt.value).toBe(true)
+    expect(first.checkout.error.value).toContain('凭证')
+    expect(history).toHaveLength(1)
+    first.scope.stop()
+    const restored = setup()
+    await restored.checkout.retry()
+    expect(JSON.parse(history[1].init.body as string).requestId).toBe('00000000-0000-4000-8000-000000000001')
+  })
+
   it('keeps the UUID and string ID after transport uncertainty and a missing request', async () => {
     let submits = 0
     routes = (url, init) => {

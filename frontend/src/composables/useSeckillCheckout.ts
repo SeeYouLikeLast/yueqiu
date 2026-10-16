@@ -124,6 +124,17 @@ export function useSeckillCheckout(session: Ref<string>, options: { enabled: boo
     }
   }
   async function acceptRequest(value: SeckillRequest, op: Operation) {
+    op.check()
+    if (!attempt || value.type !== attempt.type || value.activityId !== attempt.activityId ||
+      typeof value.requestId !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(value.requestId)) {
+      throw new Error('秒杀请求凭证与当前活动不一致，请重试原请求')
+    }
+    if (value.requestId !== attempt.requestId) {
+      // 9、同一用户/活动的 EXISTING_OWNER 可能指向另一 UUID；校验关联后采用服务端规范身份，并丢弃旧付款尝试的绑定。
+      attempt = { type: attempt.type, activityId: attempt.activityId, requestId: value.requestId }
+      payment.value = null; providerConfirmed.value = false; notice.value = ''
+      persist()
+    }
     request.value = value
     syncClock(value.serverTime)
     delay = Math.min(3000, Math.max(delay, 1000, value.pollAfterMs))
@@ -152,7 +163,18 @@ export function useSeckillCheckout(session: Ref<string>, options: { enabled: boo
     const a = attempt
     await run(async op => {
       // 3、404、超时和断网都不证明原提交失败；重发原 UUID，禁止自动开启另一笔购买。
-      const value = await seckillApi.submit(a.type, a.activityId, a.requestId, op.signal); op.check()
+      let value: SeckillRequest
+      try { value = await seckillApi.submit(a.type, a.activityId, a.requestId, op.signal) }
+      catch (e) {
+        op.check()
+        // 8、当前提交接口的 409/code409 均拒绝本次活动身份（过期、售罄或身份冲突）。只解除客户端绑定，不推断服务端资源已释放。
+        //    查请求的 404、提交的 404/503、传输异常均保留原 UUID；其他支付/关单接口的 409 也不走此分支。
+        if (e instanceof ApiError && e.status === 409 && e.code === 409) {
+          attempt = null; request.value = null; persist()
+        }
+        throw e
+      }
+      op.check()
       await acceptRequest(value, op)
     })
   }
