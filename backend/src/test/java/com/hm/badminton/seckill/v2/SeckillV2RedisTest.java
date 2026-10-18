@@ -34,6 +34,25 @@ class SeckillV2RedisTest {
         assertThat(gateway.release(m,4001)).isEqualTo("ALREADY");
         assertThat(redis.opsForValue().get(prefix+":e:1:stock")).isEqualTo("1");
     }
+    @Test void venueStillRejectsMissingNullOrMismatchedInventoryBeforeStockMutation() throws Exception {
+        String venue="sk:v2:{1:"+activity+"}",e=venue+":e:1";
+        try {
+            gateway.prepare(1,activity,1,1,5,88L,"99.00",1000,10000);
+            var valid=new CreateOrderMessage(java.util.UUID.randomUUID().toString(),"4000000000000000001","7",1,Long.toString(activity),"5","88",1,"99.00","CNY",2000,32000,1,"a".repeat(64));
+            var json=new com.fasterxml.jackson.databind.ObjectMapper();
+            var script=new org.springframework.data.redis.core.script.DefaultRedisScript<String>();
+            script.setLocation(new org.springframework.core.io.ClassPathResource("lua/seckill_v2_reserve.lua"));script.setResultType(String.class);
+            for(String inventory:new String[]{null,"null","\"89\""}){
+                var raw=(com.fasterxml.jackson.databind.node.ObjectNode)json.valueToTree(valid);
+                if(inventory==null)raw.remove("inventoryId");else raw.set("inventoryId",json.readTree(inventory));
+                String result=redis.execute(script,java.util.List.of(venue+":gate",e+":stock",e+":owners",e+":req:"+valid.requestId(),e+":dispatch",e+":pending",venue+":request-epochs"),json.writeValueAsString(raw));
+                assertThat(json.readTree(result).path("code").asText()).isEqualTo("PAYLOAD_CONFLICT");
+                assertThat(redis.opsForValue().get(e+":stock")).isEqualTo("1");
+                assertThat(redis.opsForHash().size(e+":owners")).isZero();
+            }
+            assertThat(gateway.reserve(valid).code()).isEqualTo("ACCEPTED");
+        }finally{redis.delete(redis.keys(venue+"*"));}
+    }
     @Test void wrongKeyTypesFailBeforeAnyMutationAndPrepareNeverOverwritesActiveStock() {
         redis.delete(prefix+":e:1:dispatch"); redis.opsForValue().set(prefix+":e:1:dispatch","bad");
         assertThatThrownBy(()->gateway.reserve(message(java.util.UUID.randomUUID().toString(),7,1))).isInstanceOf(RuntimeException.class);

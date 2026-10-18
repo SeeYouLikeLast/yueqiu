@@ -19,8 +19,12 @@ local start=tonumber(redis.call('HGET',KEYS[1],'startAt')); local finish=tonumbe
 local stock=tonumber(redis.call('GET',KEYS[2]))
 if not start or not finish or not stock or stock<0 or stock~=math.floor(stock) or stock>2147483647 then return redis.error_reply('INVALID_NUMERIC') end
 if m.admittedAt<start or m.admittedAt>=finish then return out('NOT_OPEN') end
+-- 2.1、Boot NON_NULL 会省略装备 inventoryId；仅装备允许缺省，场所仍必须有匹配的真实场次编号。
+local inventory=m.inventoryId
+if m.type==2 and (inventory==nil or inventory==cjson.null) then inventory='' end
+if m.type==1 and (inventory==nil or inventory==cjson.null or inventory=='') then return out('PAYLOAD_CONFLICT') end
 if redis.call('HGET',KEYS[1],'productId')~=m.productId or redis.call('HGET',KEYS[1],'price')~=m.amount or
- redis.call('HGET',KEYS[1],'inventoryId')~=(m.inventoryId==cjson.null and '' or m.inventoryId) then return out('PAYLOAD_CONFLICT') end
+ redis.call('HGET',KEYS[1],'inventoryId')~=inventory then return out('PAYLOAD_CONFLICT') end
 if stock==0 then return out('SOLD_OUT') end
 -- 3、库存、owner、不可过期凭证与两恢复索引在同一活动槽内原子建立。
 redis.call('DECR',KEYS[2]); redis.call('HSET',KEYS[3],m.userId,m.requestId..':HELD')

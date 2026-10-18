@@ -58,6 +58,16 @@ class SeckillV2AdmissionTest {
         assertThat(redis.opsForValue().get(prefix+":e:1:stock")).isEqualTo("0");
         assertThat(redis.opsForZSet().size(prefix+":e:1:pending")).isEqualTo(1);
     }
+    @Test void springNonNullJsonCanAdmitEquipmentWithoutOptionalInventoryId() {
+        // Boot application.yml uses NON_NULL: equipment's optional inventoryId is absent on the wire.
+        var json=new com.fasterxml.jackson.databind.ObjectMapper().setSerializationInclusion(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL);
+        var bootGateway=new SeckillV2RedisGateway(redis,json);
+        when(publisher.send(any())).thenReturn(SeckillV2CreatePublisher.State.ACK);
+        var result=serviceAt(NOW,bootGateway).submit(7,2,activity,UUID.randomUUID().toString());
+        assertThat(result.state()).isEqualTo("QUEUING");
+        assertThat(redis.opsForValue().get(prefix+":e:1:stock")).isEqualTo("0");
+        assertThat(bootGateway.readExisting(2,activity,result.requestId()).message().inventoryId()).isNull();
+    }
     @Test void unknownSendLeavesReservationAndAnotherUserCannotBuyIt() {
         when(publisher.send(any())).thenReturn(SeckillV2CreatePublisher.State.UNKNOWN);
         String id=UUID.randomUUID().toString();

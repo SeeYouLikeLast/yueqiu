@@ -83,6 +83,14 @@ services:
       sleep 15;
       sh mqadmin updateTopic -n rocketmq-namesrv:9876 -b rocketmq-broker:10911 -t hm-seckill-order || true;
       sh mqadmin updateSubGroup -n rocketmq-namesrv:9876 -b rocketmq-broker:10911 -g hm-seckill-order-consumer || true
+      ;
+      for topic in hm-seckill-v2-create hm-seckill-v2-timeout hm-seckill-v2-mail; do
+        sh mqadmin updateTopic -n rocketmq-namesrv:9876 -b rocketmq-broker:10911 -t $$topic || exit 1;
+      done;
+      for group in hm-seckill-v2-create-consumer hm-seckill-v2-timeout-consumer hm-seckill-v2-mail-consumer; do
+        sh mqadmin updateSubGroup -n rocketmq-namesrv:9876 -b rocketmq-broker:10911 -g $$group || exit 1;
+      done;
+      sh mqadmin updateSubGroup -n rocketmq-namesrv:9876 -b rocketmq-broker:10911 -g hm-seckill-v2-timer-probe -d true || exit 1
       "
 
   minio:
