@@ -7,6 +7,13 @@ const order = { orderId: '9223372036854775806', orderNo: 'SK9223372036854775806'
   activityId: '22', productId: '33', inventoryId: null, productName: '羽毛球拍', quantity: 1, amount: '99.00', currency: 'CNY',
   status: 'CLOSING' as const, payExpireAt: 25000, paidAt: null, closedAt: null, closeReason: null, canPay: false,
   paymentId: null, paymentStatus: 'WAITING', refundStatus: 'PENDING', emailStatus: 'UNKNOWN', releasePending: true, createdAt: 10000, serverTime: 10000 }
+it.each(['PAID', 'CLOSED'] as const)('renders %s without an outstanding payment countdown', async status => {
+  const html = await renderToString(createSSRApp(SeckillCashierModal, { order: { ...order, status }, payment: null,
+    busy: false, remainingMs: 65000, canPay: false, canConfirm: false, canReconcile: false, error: '', notice: '' }))
+  expect(html).not.toContain('付款剩余')
+  expect(html).not.toContain('01:05')
+  expect(html).toContain(status === 'PAID' ? '付款已完成' : '订单已关闭')
+})
 it('renders closing/release pending and mail/refund as separate facts, without offering payment', async () => {
   const html = await renderToString(createSSRApp(SeckillCashierModal, { order, payment: null, busy: false,
     remainingMs: 0, canPay: false, canConfirm: false, canReconcile: false, error: '', notice: '' }))

@@ -40,11 +40,13 @@ onBeforeUnmount(() => { previousFocus?.focus() })
       <dl>
         <dt>订单号</dt><dd>{{ order.orderNo }}</dd>
         <dt>订单状态</dt><dd>{{ orderLabel }}</dd>
-        <dt>付款剩余</dt><dd>{{ countdown }}<small v-if="order.status === 'WAIT_PAY' && remainingMs === 0"> · 已到截止时间，等待服务端关单</small></dd>
+        <template v-if="order.status === 'WAIT_PAY'"><dt>付款剩余</dt><dd>{{ countdown }}<small v-if="remainingMs === 0"> · 已到截止时间，等待服务端关单</small></dd></template>
         <dt>交易侧支付</dt><dd>{{ order.paymentStatus || '未创建' }}</dd>
         <template v-if="payment"><dt>模拟渠道状态</dt><dd>{{ payment.providerStatus || '以交易确认结果为准' }} · {{ payment.status }}</dd></template>
       </dl>
       <p v-if="order.status === 'CLOSING'">正在核实付款与关单结果，尚未确认资源释放。</p>
+      <p v-if="order.status === 'PAID'" role="status">付款已完成，邮件和退款结果可继续刷新查看。</p>
+      <p v-if="order.status === 'CLOSED'" role="status">订单已关闭，已无付款权限。</p>
       <p v-if="order.releasePending" class="cashier-warning">资源释放处理中，请等待恢复完成后再参与。</p>
       <p class="cashier-delivery">邮件投递：{{ mailLabel }}</p>
       <p class="cashier-delivery">退款状态：{{ order.refundStatus || '无' }}</p>

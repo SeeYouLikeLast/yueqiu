@@ -73,6 +73,8 @@ public class SeckillV2CloseService {
             return "CLOSED";
         });
         recovery.resolved("timeout-close:"+orderId);
+        // 3、终态提交后才完成发布诊断，不在交易持锁期间反向获取诊断锁。
+        recovery.resolved("timeout-publish:"+orderId);
         return outcome;
     }
     private void defer(long orderId,String errorCode) {

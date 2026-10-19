@@ -1,12 +1,14 @@
 package com.hm.badminton.seckill.v2;
 
-import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import static org.assertj.core.api.Assertions.*;
 
 class SeckillV2MqDeliveryEvidenceTest {
-    @Test void onlyTheNewPublicationMessageAckCanProveDuplicateConsumption() {
+    @ParameterizedTest @ValueSource(strings={"create:request","paid-mail:10:v1"})
+    void onlyTheNewPublicationMessageAckCanProveDuplicateConsumption(String event) {
         var evidence=new SeckillV2MqDeliveryEvidence();
-        String event="create:request",original="client-original",duplicate="client-duplicate";
+        String original="client-original",duplicate="client-duplicate";
         evidence.publication(event,original);
         long beforeDuplicate=evidence.checkpoint();
         // The original transaction can commit before its consume-hook ACK is recorded.

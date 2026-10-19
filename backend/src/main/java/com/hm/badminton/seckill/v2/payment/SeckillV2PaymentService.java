@@ -69,6 +69,10 @@ public class SeckillV2PaymentService {
         PaymentView view=getPayment(user,paymentId);
         var fact=provider.query(view.merchantPaymentNo());
         if(fact!=null && "SUCCESS".equals(fact.status())) confirmTrusted(fact);
+        // 5、显式查单纳入渠道 CLOSED；只关闭本地待支付快照，资源仍由有序 T-close 释放。
+        else if(fact!=null && "CLOSED".equals(fact.status()))
+            jdbc.update("update seckill_payment_v2 set status='CLOSED',updated_at=? where id=? and merchant_payment_no=? and status in ('CREATING','WAITING')",
+                clock.utcNow(),paymentId,view.merchantPaymentNo());
         return getPayment(user,paymentId);
     }
     public String confirmTrusted(MockPaymentService.Fact offered) {
@@ -80,7 +84,7 @@ public class SeckillV2PaymentService {
             !Objects.equals(fact.paidAt(),offered.paidAt()) || !Objects.equals(fact.amount(),offered.amount()) ||
             !Objects.equals(fact.currency(),offered.currency())) throw new IllegalStateException("provider fact conflict");
         long paymentId=ids.nextId(),mailId=ids.nextId(),refundId=ids.nextId();
-        return transaction.execute(tx -> {
+        String outcome=transaction.execute(tx -> {
             OrderRow snapshot=order(fact.orderId(),false);if(snapshot==null) throw new IllegalStateException("order missing");
             lockRequest(snapshot.getRequestId()); OrderRow o=order(fact.orderId(),true);
             if(!Objects.equals(o.getUserId(),fact.userId()) || !Objects.equals(o.getAmount(),fact.amount()) ||
@@ -110,6 +114,10 @@ public class SeckillV2PaymentService {
             mail.createPaidTask(mailId,o,fact.paidAt(),now);
             return "PAID";
         });
+        // 6、交易终态先提交再完成诊断，避免与 defer 的“诊断→订单”锁序反向；重放仍可修复诊断。
+        jdbc.update("update seckill_recovery_task set status='DONE',next_run_at=null,updated_at=? where task_key=? and status='PENDING' "+
+            "and exists(select 1 from seckill_order_v2 where id=? and status in ('PAID','CLOSED'))",clock.utcNow(),"timeout-publish:"+fact.orderId(),fact.orderId());
+        return outcome;
     }
     private void upsertPayment(long id,OrderRow o,MockPaymentService.Fact fact,String status,LocalDateTime now,boolean closedOrder) {
         jdbc.update("insert into seckill_payment_v2(id,order_id,merchant_payment_no,provider_trade_no,amount,currency,status,expire_at,paid_at,last_callback_event_id,created_at,updated_at) "+

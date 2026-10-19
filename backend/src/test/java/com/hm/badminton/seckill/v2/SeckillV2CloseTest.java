@@ -29,7 +29,20 @@ class SeckillV2CloseTest {
     }
     @AfterAll static void cleanup(){SeckillV2SchemaTest.cleanupMysql();}
     String value(String table,String col){return jdbc.queryForObject("select "+col+" from "+table,String.class);}
+    @Test void publicationRetryAckResolvesOnlyItsPriorDiagnostic() {
+        jdbc.update("update seckill_order_v2 set close_check_at=? where id=10",LocalDateTime.now(ZoneOffset.UTC).plusSeconds(60));
+        var fail=new java.util.concurrent.atomic.AtomicBoolean(true);
+        var timeout=new SeckillV2TimeoutService(jdbc,new SeckillV2Clock(Clock.systemUTC()),message->{
+            if(fail.get())throw new IllegalStateException("controlled transport failure");return SeckillV2TimeoutPublisher.State.ACK;
+        },close,recovery);
+        timeout.dispatchDue(1);
+        assertThat(jdbc.queryForObject("select status from seckill_recovery_task where task_key='timeout-publish:10'",String.class)).isEqualTo("PENDING");
+        jdbc.update("update seckill_order_v2 set timeout_next_publish_at=null");fail.set(false);timeout.dispatchDue(1);
+        assertThat(value("seckill_order_v2","timeout_publish_state")).isEqualTo("PUBLISHED");
+        assertThat(jdbc.queryForObject("select status from seckill_recovery_task where task_key='timeout-publish:10'",String.class)).isEqualTo("DONE");
+    }
     @Test void absentProviderTombstonePermitsOneDefinitiveRelease() {
+        recovery.defer("timeout-publish:10","TIMEOUT","10","PUBLISH_PENDING","TIMEOUT_PUBLISH_FAILED",next->{});
         assertThat(close.closeExpiredOrder(10,Instant.now())).isEqualTo("CLOSED");
         assertThat(close.closeExpiredOrder(10,Instant.now())).isEqualTo("CLOSED");
         assertThat(provider.query("SKPAY10").status()).isEqualTo("CLOSED");
@@ -38,6 +51,24 @@ class SeckillV2CloseTest {
         assertThat(value("seckill_qualification_v2","status")).isEqualTo("FREE");
         assertThat(value("seckill_request_v2","redis_action")).isEqualTo("RELEASE");
         assertThat(jdbc.queryForObject("select available_stock from seckill_stock_v2",Integer.class)).isEqualTo(1);
+        assertThat(jdbc.queryForObject("select status from seckill_recovery_task where task_key='timeout-publish:10'",String.class)).isEqualTo("DONE");
+    }
+    @Test void scheduledTimeoutWorkersHonorBatchOneAcrossSuccessiveTicks() {
+        secondOrderAndPoisonFirst();
+        var clock=new SeckillV2Clock(Clock.systemUTC());
+        jdbc.update("update seckill_order_v2 set close_check_at=?",clock.utcNow().plusMinutes(1));
+        var timeout=new SeckillV2TimeoutService(jdbc,clock,m->SeckillV2TimeoutPublisher.State.ACK,close,recovery);
+        var settings=new SeckillV2Properties();settings.setBatchSize(1);
+        org.springframework.test.util.ReflectionTestUtils.setField(timeout,"properties",settings);
+        timeout.dispatchScheduled();
+        assertThat(jdbc.queryForObject("select count(*) from seckill_order_v2 where timeout_publish_state='PUBLISHED'",Integer.class)).isEqualTo(1);
+        timeout.dispatchScheduled();
+        assertThat(jdbc.queryForObject("select count(*) from seckill_order_v2 where timeout_publish_state='PUBLISHED'",Integer.class)).isEqualTo(2);
+        jdbc.update("update seckill_order_v2 set close_check_at=?",clock.utcNow().minusSeconds(1));
+        timeout.reconcileScheduled();
+        assertThat(jdbc.queryForObject("select status from seckill_order_v2 where id=20",String.class)).isEqualTo("WAIT_PAY");
+        timeout.reconcileScheduled();
+        assertThat(jdbc.queryForObject("select status from seckill_order_v2 where id=20",String.class)).isEqualTo("CLOSED");
     }
     @Test void uncertainProviderRetainsHeldResourcesAndSchedulesRetry() {
         var tx=new DataSourceTransactionManager(jdbc.getDataSource());var clock=new SeckillV2Clock(Clock.systemUTC());

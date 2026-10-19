@@ -13,7 +13,10 @@ public class LegacySeckillGuard {
     private boolean migrated(String table) {
         // 1、每次读取当前连接的表能力；未迁移部署不访问新列，迁移后关闭开关仍强制隔离。
         return Boolean.TRUE.equals(jdbc.execute((ConnectionCallback<Boolean>)c->{
-            try(var rs=c.getMetaData().getColumns(c.getCatalog(),c.getSchema(),null,null)) {
+            var metadata=c.getMetaData(); String escape=metadata.getSearchStringEscape();
+            String exactTable=metadata.storesUpperCaseIdentifiers()?table.toUpperCase(java.util.Locale.ROOT):table;
+            String column=metadata.storesUpperCaseIdentifiers()?"FLOW_VERSION":"flow_version";
+            try(var rs=metadata.getColumns(c.getCatalog(),c.getSchema(),exactTable.replace("_",escape+"_"),column.replace("_",escape+"_"))) {
                 while(rs.next()) if(table.equalsIgnoreCase(rs.getString("TABLE_NAME")) && "flow_version".equalsIgnoreCase(rs.getString("COLUMN_NAME")))return true;
                 return false;
             }

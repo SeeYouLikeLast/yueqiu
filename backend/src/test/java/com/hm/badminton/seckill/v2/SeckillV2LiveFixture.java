@@ -34,15 +34,18 @@ final class SeckillV2LiveFixture implements AutoCloseable {
     final List<Consumption> consumed=new java.util.concurrent.CopyOnWriteArrayList<>();
     final SeckillV2MqDeliveryEvidence deliveryEvidence=new SeckillV2MqDeliveryEvidence();
     final Map<String,Long> timerSentNanos=new java.util.concurrent.ConcurrentHashMap<>();
-    SeckillV2LiveFixture() throws Exception {
+    SeckillV2LiveFixture() throws Exception {this(jdbc->{});}
+    SeckillV2LiveFixture(java.util.function.Consumer<JdbcTemplate> afterSchema) throws Exception {
         if(!Boolean.getBoolean("seckillV2.live"))throw new IllegalStateException("explicit -DseckillV2.live=true required");
         String password=System.getenv("SECKILL_V2_TEST_MYSQL_PASSWORD");
         if(password==null||password.isBlank())throw new IllegalStateException("disposable MySQL credential required");
         admin=new DriverManagerDataSource("jdbc:mysql://127.0.0.1:23307/hm_seckill_v2_test?serverTimezone=Asia/Shanghai&useSSL=false&allowPublicKeyRetrieval=true","root",password);
         guardSchema(schema);
         new JdbcTemplate(admin).execute("create database "+schema+" character set utf8mb4");
+        try {
         String url="jdbc:mysql://127.0.0.1:23307/"+schema+"?serverTimezone=Asia/Shanghai&useSSL=false&allowPublicKeyRetrieval=true";
         var source=new DriverManagerDataSource(url,"root",password);jdbc=new JdbcTemplate(source);
+        afterSchema.accept(jdbc);
         // 1、先验证实际连接的 schema/端口，再执行仅供新空库使用的旧 DDL 和显式增量迁移；绝不跑 data.sql。
         try(var connection=source.getConnection()){
             guardSchema(connection.getCatalog());
@@ -51,6 +54,11 @@ final class SeckillV2LiveFixture implements AutoCloseable {
             ScriptUtils.executeSqlScript(connection,new ClassPathResource("db/migration/V20261013__seckill_v2.sql"));
         }
         smtp=new LoopbackSmtpServer();
+        } catch(Exception failure) {
+            // 1、构造尚未返回也必须归还已取得的精确 schema；清理失败保留为 suppressed，不覆盖原异常。
+            try {dropSchema();} catch(Exception cleanup) {failure.addSuppressed(cleanup);}
+            throw failure;
+        }
     }
     static void guardSchema(String value){if(value==null||!value.matches("hm_seckill_v2_live_[0-9a-f]{32}"))throw new IllegalArgumentException("not a disposable live schema");}
     ServletWebServerApplicationContext start(int port){
@@ -142,13 +150,22 @@ final class SeckillV2LiveFixture implements AutoCloseable {
         var redis=app.getBean(StringRedisTemplate.class);redis.opsForHash().putAll(key,Map.of("id",Long.toString(user),"city","西安"));redis.expire(key,Duration.ofHours(2));return token;
     }
     @Override public void close() throws Exception {
+        List<AutoCloseable> releases=new ArrayList<>();
         if(app!=null){
-            var redis=app.getBean(StringRedisTemplate.class);
-            for(long id:activities){Set<String> keys=redis.keys("sk:v2:{2:"+id+"}*");if(keys!=null&&!keys.isEmpty())redis.delete(keys);}
-            if(!tokenKeys.isEmpty())redis.delete(tokenKeys);app.close();
+            for(long id:activities)releases.add(()->{
+                var redis=app.getBean(StringRedisTemplate.class);
+                Set<String> keys=redis.keys("sk:v2:{2:"+id+"}*");if(keys!=null&&!keys.isEmpty())redis.delete(keys);
+            });
+            releases.add(()->{if(!tokenKeys.isEmpty())app.getBean(StringRedisTemplate.class).delete(tokenKeys);});
+            releases.add(app::close);
         }
-        smtp.close();guardSchema(schema);new JdbcTemplate(admin).execute("drop database "+schema);
+        releases.add(smtp::close);releases.add(this::dropSchema);
+        // 2、Redis、应用、SMTP、数据库独立释放；一项失败不能阻断后续项，原错误和次级错误均保留。
+        Exception failure=null;
+        for(var release:releases)try{release.close();}catch(Exception e){if(failure==null)failure=e;else failure.addSuppressed(e);}
+        if(failure!=null)throw failure;
     }
+    private void dropSchema(){guardSchema(schema);new JdbcTemplate(admin).execute("drop database "+schema);}
     @SpringBootConfiguration
     @EnableAutoConfiguration
     @ComponentScan(basePackages="com.hm.badminton",excludeFilters=@ComponentScan.Filter(type=FilterType.REGEX,pattern={".*Test.*",".*HmBadmintonApplication",".*SeckillV2LiveFixture.*"}))

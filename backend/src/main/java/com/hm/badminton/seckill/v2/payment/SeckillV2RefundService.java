@@ -14,9 +14,11 @@ import org.springframework.stereotype.Service;
 public class SeckillV2RefundService {
     private record Due(long id,String refundNo,String paymentNo,int attempts){}
     private final JdbcTemplate jdbc;private final SeckillV2Clock clock;private final MockPaymentService provider;
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.hm.badminton.config.SeckillV2Properties properties=new com.hm.badminton.config.SeckillV2Properties();
     public SeckillV2RefundService(JdbcTemplate jdbc,SeckillV2Clock clock,MockPaymentService provider){this.jdbc=jdbc;this.clock=clock;this.provider=provider;}
     @Scheduled(fixedDelayString="${hm.seckill-v2.recovery-scan-millis:5000}")
-    public void scheduled(){refundDue(100);}
+    public void scheduled(){refundDue(properties.getBatchSize());}
     public void refundDue(int limit){
         LocalDateTime now=clock.utcNow();
         List<Due> rows=jdbc.query("select id,refund_no,merchant_payment_no,attempts from seckill_refund_v2 where status in ('PENDING','PROCESSING') "+

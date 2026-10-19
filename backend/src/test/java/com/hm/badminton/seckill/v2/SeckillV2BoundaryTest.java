@@ -22,6 +22,8 @@ class SeckillV2BoundaryTest {
         String payload=codec.encode(m);
         assertThat(payload).contains("\"orderId\":\"4000000000000000001\"","\"amount\":\"99.00\"");
         assertThat(codec.decode(payload)).isEqualTo(m);
+        assertThat(codec.decode(payload.replace("\"traceId\":\""+m.requestId()+"\"","\"traceId\":\"independent-correlation\""))).isEqualTo(m);
+        assertThatThrownBy(()->codec.decode(payload.replace("create:"+m.requestId(),"create:other"))).isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(()->codec.decode(payload.replace("\"orderId\":\"4000000000000000001\"","\"orderId\":4000000000000000001"))).isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(()->codec.decode(payload.replace("CREATE_ORDER","PAID_MAIL"))).isInstanceOf(IllegalArgumentException.class);
     }

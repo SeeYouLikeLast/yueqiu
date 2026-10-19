@@ -44,8 +44,56 @@ class SeckillV2TradePaymentTest {
         return provider.confirm(1,"SKPAY10","00000000-0000-0000-0000-000000000010");
     }
     int count(String table){return jdbc.queryForObject("select count(*) from "+table,Integer.class);}
+    @Test void reconcileDefinitiveProviderClosedDisablesCashierWithoutReleasingTradeResources() {
+        var payment=payments.createPayment(1,10);
+        provider.closeOrSeal("SKPAY10");
+        var reconciled=payments.reconcile(1,Long.parseLong(payment.paymentId()));
+        assertThat(reconciled.status()).isEqualTo("CLOSED");
+        assertThat(reconciled.canConfirm()).isFalse();
+        assertThat(state("seckill_order_v2","status")).isEqualTo("WAIT_PAY");
+        assertThat(state("seckill_reservation_v2","state")).isEqualTo("HELD");
+        jdbc.update("update seckill_payment_v2 set status='SUCCESS'");
+        assertThat(payments.reconcile(1,Long.parseLong(payment.paymentId())).status()).isEqualTo("SUCCESS");
+    }
     String state(String table,String column){return jdbc.queryForObject("select "+column+" from "+table,String.class);}
+    <T> T batchOne(T service) {
+        var properties=new SeckillV2Properties();properties.setBatchSize(1);
+        org.springframework.test.util.ReflectionTestUtils.setField(service,"properties",properties);return service;
+    }
+    @Test void scheduledPaymentRecoveryOnlyTouchesOneDuePaymentPerTick() {
+        var clock=new SeckillV2Clock(Clock.systemUTC());var t=clock.utcNow();
+        jdbc.update("insert into seckill_order_v2(id,request_id,order_no,type,activity_id,user_id,product_id,product_snapshot,quantity,amount,currency,status,pay_expire_at,close_check_at,timeout_event_id,created_at,updated_at) values(20,'request-20','SK20',2,1,2,5,'{}',1,99.00,'CNY','WAIT_PAY',?,?,'timeout:20',?,?)",t.plusMinutes(15),t.plusMinutes(15),t,t);
+        for(long id:new long[]{10,20})jdbc.update("insert into seckill_payment_v2(id,order_id,merchant_payment_no,amount,currency,status,expire_at,created_at,updated_at) values(?,?,?,99.00,'CNY','CREATING',?,?,?)",id,id,"SKPAY"+id,t.plusMinutes(15),t,t);
+        var service=batchOne(new SeckillV2PaymentRecoveryService(jdbc,clock,provider,payments,recovery));
+        service.scheduled();
+        assertThat(jdbc.queryForObject("select sum(reconcile_attempts) from seckill_payment_v2",Integer.class)).isEqualTo(1);
+        service.scheduled();
+        assertThat(jdbc.queryForObject("select sum(reconcile_attempts) from seckill_payment_v2",Integer.class)).isEqualTo(2);
+    }
+    void twoPaidProviderFacts() {
+        paid();provider.createOrGet(new MockPaymentService.CreateCommand("SKPAY20",20,2,new BigDecimal("99.00"),"CNY",now.plusSeconds(900)));
+        provider.confirm(2,"SKPAY20","00000000-0000-0000-0000-000000000020");
+    }
+    @Test void scheduledNotificationsOnlyAttemptOneDueFactPerTick() {
+        twoPaidProviderFacts();var clock=new SeckillV2Clock(Clock.systemUTC());
+        var signer=new PaymentCallbackSignature("mock-v1","test-secret",Clock.systemUTC());
+        var callback=new SeckillV2CallbackService(new ObjectMapper(),signer,provider,payments);
+        var service=batchOne(new MockPaymentNotificationService(jdbc,new ObjectMapper(),clock,signer,callback,recovery));
+        service.scheduled();
+        assertThat(jdbc.queryForObject("select sum(notify_attempts) from mock_payment_v2",Integer.class)).isEqualTo(1);
+        service.scheduled();
+        assertThat(jdbc.queryForObject("select sum(notify_attempts) from mock_payment_v2",Integer.class)).isEqualTo(2);
+    }
+    @Test void scheduledRefundsOnlySettleOneDueRefundPerTick() {
+        twoPaidProviderFacts();var clock=new SeckillV2Clock(Clock.systemUTC());var t=clock.utcNow();
+        for(long id:new long[]{10,20})jdbc.update("insert into seckill_refund_v2(id,refund_no,order_id,merchant_payment_no,provider_trade_no,amount,reason,status,created_at,updated_at) values(?,?,?,?,?,99.00,'LATE_PAYMENT','PENDING',?,?)",id,"SKREF"+id,id,"SKPAY"+id,provider.query("SKPAY"+id).providerTradeNo(),t,t);
+        var service=batchOne(new SeckillV2RefundService(jdbc,clock,provider));service.scheduled();
+        assertThat(jdbc.queryForObject("select count(*) from seckill_refund_v2 where status='SUCCESS'",Integer.class)).isEqualTo(1);
+        service.scheduled();
+        assertThat(jdbc.queryForObject("select count(*) from seckill_refund_v2 where status='SUCCESS'",Integer.class)).isEqualTo(2);
+    }
     @Test void paidFactConfirmsAllResourcesAndCreatesOneMailSnapshot() {
+        recovery.defer("timeout-publish:10","TIMEOUT","10","PUBLISH_PENDING","TIMEOUT_PUBLISH_FAILED",next->{});
         var fact=paid();
         assertThat(payments.confirmTrusted(fact)).isEqualTo("PAID");
         assertThat(payments.confirmTrusted(fact)).isEqualTo("PAID");
@@ -53,6 +101,7 @@ class SeckillV2TradePaymentTest {
         assertThat(state("seckill_reservation_v2","state")).isEqualTo("CONFIRMED");
         assertThat(state("seckill_qualification_v2","status")).isEqualTo("PURCHASED");
         assertThat(state("seckill_payment_v2","status")).isEqualTo("SUCCESS");
+        assertThat(jdbc.queryForObject("select status from seckill_recovery_task where task_key='timeout-publish:10'",String.class)).isEqualTo("DONE");
         assertThat(state("seckill_request_v2","redis_action")).isEqualTo("CONFIRM");
         assertThat(jdbc.queryForObject("select sold_stock from seckill_stock_v2",Integer.class)).isEqualTo(1);
         assertThat(count("seckill_mail_task")).isEqualTo(1);

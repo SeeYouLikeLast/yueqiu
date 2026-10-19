@@ -33,7 +33,7 @@ class SeckillV2RecoveryTest {
         redis=new StringRedisTemplate(factory);gateway=new SeckillV2RedisGateway(redis,new com.fasterxml.jackson.databind.ObjectMapper());
         gateway.prepare(2,1,1,2,5,null,"99.00",NOW.minusSeconds(60).toEpochMilli(),NOW.plusSeconds(60).toEpochMilli());
     }
-    @AfterEach void cleanup(){redis.delete(redis.keys(SeckillV2RedisGateway.prefix(2,1)+"*"));factory.destroy();context.close();}
+    @AfterEach void cleanup(){for(long id:new long[]{1,2})redis.delete(redis.keys(SeckillV2RedisGateway.prefix(2,id)+"*"));factory.destroy();context.close();}
     @AfterAll static void mysqlCleanup(){SeckillV2SchemaTest.cleanupMysql();}
     @Test void expiredUndecidedReceiptCreatesMysqlTombstoneBeforeRedisRelease() {
         var message=new CreateOrderMessage(UUID.randomUUID().toString(),"4000000000000000001","7",2,"1","5",null,1,
@@ -50,6 +50,21 @@ class SeckillV2RecoveryTest {
         assertThat(context.getBean(SeckillV2OrderService.class).createPendingOrder(message).outcome()).isEqualTo("REJECTED");
         recovery.syncRedis();
         assertThat(jdbc.queryForObject("select redis_sync_state from seckill_request_v2 where request_id=?",String.class,message.requestId())).isEqualTo("DONE");
+    }
+    @Test void scheduledBatchOneAdvancesPartitionsAndBoundsRedisIntentSync() {
+        jdbc.update("insert into seckill_stock_v2(type,activity_id,product_id,total_stock,available_stock,status,created_at,updated_at) values(2,2,5,2,2,'OPEN',?,?)",LocalDateTime.ofInstant(NOW,ZoneOffset.UTC),LocalDateTime.ofInstant(NOW,ZoneOffset.UTC));
+        gateway.prepare(2,2,1,2,5,null,"99.00",NOW.minusSeconds(60).toEpochMilli(),NOW.plusSeconds(60).toEpochMilli());
+        for(int id:new int[]{1,2}) {
+            var message=new CreateOrderMessage(UUID.randomUUID().toString(),Long.toString(4000000000000000000L+id),Integer.toString(id+7),2,Integer.toString(id),"5",null,1,"99.00","CNY",NOW.toEpochMilli(),NOW.plusSeconds(30).toEpochMilli(),1,"a".repeat(64));
+            assertThat(gateway.reserve(message).code()).isEqualTo("ACCEPTED");
+        }
+        var recovery=new SeckillV2RecoveryService(gateway,mock(SeckillV2AdmissionService.class),context.getBean(SeckillV2OrderService.class),context.getBean(SeckillStockMapper.class),context.getBean(SeckillRequestMapper.class),mock(SeckillV2MessageQuarantine.class),new SeckillV2Clock(Clock.fixed(NOW.plusSeconds(31),ZoneOffset.UTC)));
+        var properties=new com.hm.badminton.config.SeckillV2Properties();properties.setBatchSize(1);
+        org.springframework.test.util.ReflectionTestUtils.setField(recovery,"properties",properties);
+        recovery.retryAdmission();assertThat(jdbc.queryForObject("select count(*) from seckill_request_v2",Integer.class)).isEqualTo(1);
+        recovery.retryAdmission();assertThat(jdbc.queryForObject("select count(*) from seckill_request_v2",Integer.class)).isEqualTo(2);
+        recovery.syncRedis();assertThat(jdbc.queryForObject("select count(*) from seckill_request_v2 where redis_sync_state='DONE'",Integer.class)).isEqualTo(1);
+        recovery.syncRedis();assertThat(jdbc.queryForObject("select count(*) from seckill_request_v2 where redis_sync_state='DONE'",Integer.class)).isEqualTo(2);
     }
     @Test void quarantinedIdentityConflictsDoNotStarveBoundedRecoveryPage() {
         jdbc.update("update seckill_stock_v2 set total_stock=3,available_stock=3 where type=2 and activity_id=1");

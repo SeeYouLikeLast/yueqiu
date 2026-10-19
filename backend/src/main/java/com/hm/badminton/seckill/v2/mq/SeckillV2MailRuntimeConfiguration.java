@@ -8,7 +8,7 @@ import org.springframework.boot.context.properties.EnableConfigurationProperties
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 
-/** v2 mail can retain a WAITING backlog even when Boot does not create an ordinary SMTP sender. */
+/** V2 consumer bounds and private mail configuration, active only with V2 enabled. */
 @Configuration(proxyBeanMethods=false)
 @ConditionalOnProperty(prefix="hm.seckill-v2",name="enabled",havingValue="true")
 @EnableConfigurationProperties(MailProperties.class)
@@ -17,10 +17,14 @@ public class SeckillV2MailRuntimeConfiguration {
     @Bean
     public AnnotationEnhancer seckillV2MailConsumerConcurrency(SeckillV2Properties settings){
         return (attributes,element)->{
-            if(element!=SeckillV2MailConsumer.class)return attributes;
+            int concurrency;
+            if(element==SeckillV2MailConsumer.class) concurrency=settings.getMailConsumerConcurrency();
+            else if(element==SeckillV2CreateConsumer.class) concurrency=settings.getCreateConsumerConcurrency();
+            else if(element==SeckillV2TimeoutConsumer.class) concurrency=settings.getTimeoutConsumerConcurrency();
+            else return attributes;
             // 2、starter 2.3.1 的组合增强器忽略返回 Map；必须原位修改共享属性，最小/最大线程数才会进容器。
-            attributes.put("consumeThreadNumber",settings.getMailConsumerConcurrency());
-            attributes.put("consumeThreadMax",settings.getMailConsumerConcurrency());
+            attributes.put("consumeThreadNumber",concurrency);
+            attributes.put("consumeThreadMax",concurrency);
             return attributes;
         };
     }

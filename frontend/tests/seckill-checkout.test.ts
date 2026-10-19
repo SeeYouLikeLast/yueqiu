@@ -43,6 +43,37 @@ beforeEach(() => {
 afterEach(() => { scopes.splice(0).forEach(s => s.stop()); vi.useRealTimers(); vi.unstubAllGlobals() })
 
 describe('v2 checkout state and network contracts', () => {
+  it('accepts terminal cancellation without retaining cashier payment or pending notice', async () => {
+    routes = url => url.endsWith('/cancel') ? order({ status: 'CLOSED', canPay: false, releasePending: true })
+      : url.includes('/payments') ? payment() : order({ paymentId: hugeId })
+    const { checkout } = setup();await checkout.openOrder(hugeId)
+    checkout.notice.value = '订单确认可能稍后完成';await checkout.cancel()
+    expect(checkout.payment.value).toBeNull();expect(checkout.notice.value).toBe('')
+    expect(checkout.order.value?.releasePending).toBe(true)
+    expect(checkout.hasAttempt.value).toBe(true)
+  })
+  it.each(['PAID', 'CLOSED'])('clears pending payment presentation on %s, refresh and reopen while release polling stays active', async status => {
+    let terminal = false, releasePending = status === 'CLOSED'
+    routes = url => url.includes('/payments') ? payment() : order({ paymentId: hugeId,
+      ...(terminal ? { status, canPay: false, releasePending } : {}) })
+    const { checkout } = setup()
+    await checkout.openOrder(hugeId)
+    checkout.notice.value = '订单确认可能稍后完成'
+    expect(checkout.payment.value?.status).toBe('WAITING')
+    terminal = true
+    await checkout.refresh()
+    expect(checkout.payment.value).toBeNull()
+    expect(checkout.notice.value).toBe('')
+    expect(checkout.order.value?.releasePending).toBe(releasePending)
+    checkout.closeModal(); await checkout.openOrder(hugeId)
+    expect(checkout.payment.value).toBeNull()
+    releasePending = false
+    await checkout.refresh()
+    expect(checkout.order.value?.releasePending).toBe(false)
+    const count = history.length
+    await vi.advanceTimersByTimeAsync(10000)
+    expect(history).toHaveLength(count)
+  })
   it.each(['ACTIVITY_WINDOW_CLOSED', 'SOLD_OUT', 'REQUEST_ID_CONFLICT'])('submit 409 %s unlocks the tab and persisted recovery without releasing server resources', async reason => {
     const otherActivity = '9223372036854775805'
     routes = (url, init) => init.method === 'POST'

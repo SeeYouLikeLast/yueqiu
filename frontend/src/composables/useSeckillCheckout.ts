@@ -112,13 +112,15 @@ export function useSeckillCheckout(session: Ref<string>, options: { enabled: boo
   function acceptOrder(value: SeckillOrder) {
     syncClock(value.serverTime)
     order.value = value
+    // 10、终态交易结果使旧收银快照失效；清除旧展示，不由订单状态伪造渠道事实。
+    if (['PAID', 'CLOSED'].includes(value.status)) { payment.value = null; notice.value = '' }
     orders.value[value.type] = orders.value[value.type].map(o => o.orderId === value.orderId ? value : o)
     if (finishedOrder(value)) { attempt = null; persist() }
   }
   async function readOrder(id: string, op: Operation) {
     const value = await seckillApi.order(id, op.signal); op.check()
     acceptOrder(value)
-    if (value.paymentId && !finishedOrder(value)) {
+    if (value.paymentId && !['PAID', 'CLOSED'].includes(value.status)) {
       const snapshot = await seckillApi.payment(value.paymentId, op.signal); op.check()
       payment.value = snapshot; syncClock(snapshot.serverTime)
     }

@@ -45,7 +45,7 @@ class SeckillV2MailConfigurationTest {
             });
     }
     @Test void nondefaultMailConcurrencyReachesRocketMqContainerMinimumAndMaximum() {
-        runner.withPropertyValues("hm.seckill-v2.mail-consumer-concurrency=3").run(context->{
+        runner.withPropertyValues("hm.seckill-v2.mail-consumer-concurrency=3","hm.seckill-v2.create-consumer-concurrency=5","hm.seckill-v2.timeout-consumer-concurrency=7").run(context->{
             assertThat(context).hasNotFailed();
             // 1、走 starter 的组合增强器，覆盖其丢弃单个增强器返回 Map 的真实路径。
             var postProcessor=new RocketMQMessageListenerBeanPostProcessor();
@@ -58,13 +58,22 @@ class SeckillV2MailConfigurationTest {
             assertThat(container.getConsumeThreadNumber()).isEqualTo(3);
             assertThat(container.getConsumeThreadMax()).isEqualTo(3);
 
-            // 2、增强只作用于 v2 邮件消费者，不改写其他 RocketMQ 消费者的默认线程数。
+            // 2、三个 v2 业务消费者各自有界；旧消费者和诊断观察器不受这些设置影响。
             var nonMail=SeckillV2CreateConsumer.class.getAnnotation(RocketMQMessageListener.class);
             RocketMQMessageListener nonMailEffective=ReflectionTestUtils.invokeMethod(postProcessor,"enhance",SeckillV2CreateConsumer.class,nonMail);
             var nonMailContainer=new DefaultRocketMQListenerContainer();
             nonMailContainer.setRocketMQMessageListener(nonMailEffective);
-            assertThat(nonMailContainer.getConsumeThreadNumber()).isEqualTo(nonMail.consumeThreadNumber());
-            assertThat(nonMailContainer.getConsumeThreadMax()).isEqualTo(nonMail.consumeThreadMax());
+            assertThat(nonMailContainer.getConsumeThreadNumber()).isEqualTo(5);
+            assertThat(nonMailContainer.getConsumeThreadMax()).isEqualTo(5);
+            var timeout=SeckillV2TimeoutConsumer.class.getAnnotation(RocketMQMessageListener.class);
+            RocketMQMessageListener timeoutEffective=ReflectionTestUtils.invokeMethod(postProcessor,"enhance",SeckillV2TimeoutConsumer.class,timeout);
+            var timeoutContainer=new DefaultRocketMQListenerContainer(); timeoutContainer.setRocketMQMessageListener(timeoutEffective);
+            assertThat(timeoutContainer.getConsumeThreadNumber()).isEqualTo(7);
+            assertThat(timeoutContainer.getConsumeThreadMax()).isEqualTo(7);
+            var legacy=com.hm.badminton.mq.SeckillOrderConsumer.class.getAnnotation(RocketMQMessageListener.class);
+            RocketMQMessageListener legacyEffective=ReflectionTestUtils.invokeMethod(postProcessor,"enhance",com.hm.badminton.mq.SeckillOrderConsumer.class,legacy);
+            assertThat(legacyEffective.consumeThreadNumber()).isEqualTo(legacy.consumeThreadNumber());
+            assertThat(legacyEffective.consumeThreadMax()).isEqualTo(legacy.consumeThreadMax());
         });
     }
     @Configuration(proxyBeanMethods=false)

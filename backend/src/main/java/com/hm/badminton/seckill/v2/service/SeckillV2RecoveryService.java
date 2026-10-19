@@ -17,6 +17,8 @@ import org.springframework.stereotype.Service;
 @ConditionalOnProperty(prefix="hm.seckill-v2",name="enabled",havingValue="true")
 public class SeckillV2RecoveryService {
     private final SeckillV2RedisGateway redis; private final SeckillV2AdmissionService admission;
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.hm.badminton.config.SeckillV2Properties properties=new com.hm.badminton.config.SeckillV2Properties();
     private final SeckillV2OrderService orders; private final SeckillStockMapper stocks;
     private final SeckillRequestMapper requests; private final SeckillV2MessageQuarantine quarantine;
     private final SeckillV2Clock clock; private int cursorType; private long cursorActivity;
@@ -26,7 +28,7 @@ public class SeckillV2RecoveryService {
     }
     @Scheduled(fixedDelayString="${hm.seckill-v2.dispatch-scan-millis:1000}")
     public synchronized void retryAdmission() {
-        int limit=100;
+        int limit=properties.getBatchSize();
         List<StockRow> batch=stocks.listScanAfter(cursorType,cursorActivity,limit);
         if(batch.isEmpty()) {cursorType=0;cursorActivity=0;return;}
         for(StockRow stock:batch) {
@@ -91,7 +93,7 @@ public class SeckillV2RecoveryService {
     @Scheduled(fixedDelayString="${hm.seckill-v2.recovery-scan-millis:5000}")
     public void syncRedis() {
         LocalDateTime now=clock.utcNow();
-        for(RequestRow row:requests.listRedisSyncDue(now,100)) {
+        for(RequestRow row:requests.listRedisSyncDue(now,properties.getBatchSize())) {
             String token=UUID.randomUUID().toString();
             if(requests.claimRedisSync(row.getRequestId(),token,now.plusSeconds(30),now)!=1) continue;
             try {

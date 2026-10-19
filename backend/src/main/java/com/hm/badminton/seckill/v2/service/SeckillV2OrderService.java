@@ -65,7 +65,7 @@ public class SeckillV2OrderService {
         long activity=Long.parseLong(m.activityId()),user=Long.parseLong(m.userId()),id=Long.parseLong(m.orderId());
         // 3、统一锁序为请求→资格→库存；旧 epoch 本身不否定可靠凭证。
         ActivityRow a=activities.select(m.type(),activity);
-        if(a==null || a.getStatus()!=1 ||
+        if(a==null || a.getStatus()!=1 || (m.type()==1 && (a.getServiceDate()==null || a.getStartTime()==null || a.getEndTime()==null)) ||
            !Objects.equals(a.getProductId(),Long.valueOf(m.productId())) ||
            !Objects.equals(a.getInventoryId(),m.inventoryId()==null?null:Long.valueOf(m.inventoryId())) ||
            a.getSeckillPrice().compareTo(new BigDecimal(m.amount()))!=0 ||
@@ -86,7 +86,14 @@ public class SeckillV2OrderService {
         order.setId(id); order.setRequestId(m.requestId()); order.setOrderNo(SeckillV2Ids.orderNo(id));
         order.setType(m.type()); order.setActivityId(activity); order.setUserId(user); order.setProductId(stock.getProductId());
         order.setInventoryId(stock.getInventoryId()); order.setQuantity(1); order.setAmount(new BigDecimal(m.amount())); order.setCurrency("CNY");
-        try {order.setProductSnapshot(new com.fasterxml.jackson.databind.ObjectMapper().writeValueAsString(Map.of("productName",a.getProductName())));}
+        // 5、T-create 冻结可空封面及场次；历史订单读取快照，目录/场次后续修改不能改写售出事实。
+        var snapshot=new LinkedHashMap<String,Object>();
+        snapshot.put("productName",a.getProductName()); snapshot.put("coverUrl",a.getCoverUrl());
+        if(m.type()==1) {
+            snapshot.put("serviceDate",a.getServiceDate().toString());
+            snapshot.put("startTime",a.getStartTime().toString()); snapshot.put("endTime",a.getEndTime().toString());
+        }
+        try {order.setProductSnapshot(new com.fasterxml.jackson.databind.ObjectMapper().writeValueAsString(snapshot));}
         catch(Exception e){throw new IllegalStateException(e);}
         order.setStatus(OrderState.WAIT_PAY); order.setPayExpireAt(now.plusMinutes(config.getPayTimeoutMinutes()));
         long jitter=java.util.concurrent.ThreadLocalRandom.current().nextLong(config.getCloseJitterMaxSeconds()*1000L+1);

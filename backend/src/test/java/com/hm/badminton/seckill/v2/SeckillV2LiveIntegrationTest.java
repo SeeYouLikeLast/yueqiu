@@ -81,6 +81,11 @@ class SeckillV2LiveIntegrationTest {
         var containers=f.app.getBeansOfType(DefaultRocketMQListenerContainer.class).values();
         var mail=containers.stream().filter(c->c.getConsumerGroup().equals("hm-seckill-v2-mail-consumer")).findFirst().orElseThrow();
         assertThat(mail.getConsumer().getConsumeThreadMin()).isEqualTo(2);assertThat(mail.getConsumer().getConsumeThreadMax()).isEqualTo(2);
+        for(var expected:Map.of("hm-seckill-v2-create-consumer",4,"hm-seckill-v2-timeout-consumer",2).entrySet()) {
+            var container=containers.stream().filter(c->c.getConsumerGroup().equals(expected.getKey())).findFirst().orElseThrow();
+            assertThat(container.getConsumer().getConsumeThreadMin()).isEqualTo(expected.getValue());
+            assertThat(container.getConsumer().getConsumeThreadMax()).isEqualTo(expected.getValue());
+        }
         var second=f.start(0);
         try(var pool=java.util.concurrent.Executors.newFixedThreadPool(2)){
             long start=System.nanoTime();var one=pool.submit(()->f.app.getBean(SeckillV2TimerProbe.class).run());var two=pool.submit(()->second.getBean(SeckillV2TimerProbe.class).run());
@@ -185,9 +190,11 @@ class SeckillV2LiveIntegrationTest {
     }
     void duplicateMail(long order) throws Exception {
         long task=f.jdbc.queryForObject("select id from seckill_mail_task where order_id=?",Long.class,order);
-        String event="paid-mail:"+order+":v1";int received=f.consumed.size();
+        String event="paid-mail:"+order+":v1";long before=f.deliveryEvidence.checkpoint();
         assertThat(f.app.getBean(SeckillV2MailPublisher.class).send(new PaidMailMessage(Long.toString(task),Long.toString(order),System.currentTimeMillis()))).isEqualTo(SeckillV2MailPublisher.State.ACK);
-        await("duplicate mail ACK without SMTP",()->f.consumed.stream().skip(received).anyMatch(c->c.eventId().equals(event)&&c.success()));
+        String publication=f.deliveryEvidence.publicationAfter(before,event).orElseThrow(()->new AssertionError("MQ3 publication client ID missing"));
+        await("duplicate mail exact publication ACK without SMTP",()->f.deliveryEvidence.acknowledgedAfter(before,event,publication));
+        System.out.println("LIVE_MQ3_ACK event="+event+" clientMessageId="+publication);
     }
     @Test @Order(6) void actualMq2AbsoluteDeliveryAndDatabaseFallbackKeepFixedPaymentDeadline() throws Exception {
         long activity=f.activity(92008),order=order(activity);

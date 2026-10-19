@@ -16,6 +16,8 @@ import org.springframework.stereotype.Service;
 public class MockPaymentNotificationService {
     private record Due(String paymentNo,String tradeNo,String eventId,String amount,String currency,LocalDateTime paidAt){}
     private final JdbcTemplate jdbc;private final ObjectMapper json;private final SeckillV2Clock clock;
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.hm.badminton.config.SeckillV2Properties properties=new com.hm.badminton.config.SeckillV2Properties();
     private final PaymentCallbackSignature signature;private final SeckillV2CallbackService callback;
     private final SeckillV2RecoveryLedger recovery;
     public MockPaymentNotificationService(JdbcTemplate jdbc,ObjectMapper json,SeckillV2Clock clock,
@@ -23,7 +25,7 @@ public class MockPaymentNotificationService {
         this.jdbc=jdbc;this.json=json;this.clock=clock;this.signature=signature;this.callback=callback;this.recovery=recovery;
     }
     @Scheduled(fixedDelayString="${hm.seckill-v2.recovery-scan-millis:5000}")
-    public void scheduled(){deliverDue(100);}
+    public void scheduled(){deliverDue(properties.getBatchSize());}
     public void deliverDue(int limit){
         LocalDateTime now=clock.utcNow();
         List<Due> due=jdbc.query("select merchant_payment_no,provider_trade_no,callback_event_id,amount,currency,paid_at "+

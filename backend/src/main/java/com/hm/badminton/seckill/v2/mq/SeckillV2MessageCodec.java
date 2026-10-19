@@ -23,7 +23,7 @@ public class SeckillV2MessageCodec {
             JsonNode root=json.readTree(payload);
             if(root==null || root.path("schemaVersion").asInt(-1)!=1 ||
                 !"CREATE_ORDER".equals(root.path("eventType").asText()) || !root.path("eventId").isTextual() ||
-                !root.path("traceId").isTextual() || !root.path("occurredAt").isIntegralNumber())
+                !root.path("traceId").isTextual() || root.path("traceId").asText().isBlank() || !root.path("occurredAt").isIntegralNumber())
                 throw new IllegalArgumentException("invalid MQ1 envelope");
             JsonNode data=root.path("data");
             for(String field: Set.of("requestId","orderId","userId","activityId","productId","amount","currency","payloadHash"))
@@ -31,8 +31,7 @@ public class SeckillV2MessageCodec {
             if(data.hasNonNull("inventoryId") && !data.path("inventoryId").isTextual())
                 throw new IllegalArgumentException("MQ1 inventory ID must be string");
             CreateOrderMessage message=json.treeToValue(data,CreateOrderMessage.class);
-            if(!message.eventId().equals(root.path("eventId").asText()) ||
-                !message.requestId().equals(root.path("traceId").asText()))
+            if(!message.eventId().equals(root.path("eventId").asText()))
                 throw new IllegalArgumentException("MQ1 identity conflict");
             return message;
         } catch (IllegalArgumentException e) { throw e; }

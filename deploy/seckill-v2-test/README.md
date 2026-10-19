@@ -28,6 +28,8 @@ $env:SECKILL_V2_TEST_MYSQL_PASSWORD = 'isolated-v2-test-only'
 
 测试启动真实生产组件扫描、MVC/鉴权、事务/Mapper、RocketMQ 容器和定时探针；测试配置类从扫描排除，没有替换 V2 Bean。数据库扫描周期在测试中延长到一小时，由测试显式调用同一生产扫描方法；三个 MQ 消费者一直运行。SMTP 是 JVM 内环回 TCP 服务，无转发能力，仅 `example.invalid` 地址；覆盖接受、451、550、接受 DATA 后断连。MinIO 指向环回不可用端口，AI 不触发请求。
 
+fixture 在 CREATE 后的初始化/SMTP取得异常时清理自己刚创建的精确 schema；关闭时分别尝试各活动键、token、应用、SMTP、数据库，一项失败仍继续，次级异常保留为 suppressed。实际MySQL故障回归可独立运行 `mvn -B '-Dtest=SeckillV2LiveFixtureCleanupTest' '-DseckillV2.live=true' test`（需上述隔离口令），不启动应用/Broker、不发邮件。中断/强杀仍可能留下资源，禁止把异常清理能力解释为可按前缀批量删库。
+
 浏览器验收专用会话（先确认 8088 空闲；不要与 live suite 同时运行）：
 
 ```powershell
@@ -41,7 +43,7 @@ mvn -B '-Dtest=SeckillV2BrowserSessionTest' '-DseckillV2.live=true' '-DseckillV2
 
 ## 同 WSL 时钟的 Linux/JDK21 对照执行
 
-这不是 Windows 路径的绕过开关：它只把应用与已运行的隔离 Broker 放在同一 WSL 内核时钟下，保持500ms早投递门限、总8秒启动预算和业务期限。唯一完整对照运行9/9通过；Windows历史失败仍未消除。首次探针的wall/monotonic样本也有差异，不能由一次成功推断时钟根因或稳定性。不要循环执行追绿，不要修改系统时钟。先按上文准备三Topic/四group，停止其他使用相同Topic的测试应用。
+这不是 Windows 路径的绕过开关：它只把应用与已运行的隔离 Broker 放在同一 WSL 内核时钟下，保持500ms早投递门限、总8秒启动预算和业务期限。2026-10-18历史对照9/9通过；2026-10-19集中修复的最终源码又一次9/9通过，新增MQ3本次publication客户端ID对应ACK和MQ1/MQ2实际并发断言。Windows历史失败仍未消除，早期wall/monotonic样本差异也保留；少量成功不证明时钟根因或稳定性。不要循环执行追绿，不要修改系统时钟。先按上文准备三Topic/四group，停止其他使用相同Topic的测试应用。
 
 准备完整 Linux x64 **glibc** JDK21归档（不是JRE），下载源为[官方Adoptium元数据API](https://api.adoptium.net/v3/assets/latest/21/hotspot?architecture=x64&image_type=jdk&os=linux&vendor=eclipse)。本次使用[Temurin21.0.12.1+1归档](https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.12.1%2B1/OpenJDK21U-jdk_x64_linux_hotspot_21.0.12.1_1.tar.gz)，207473347字节，SHA256=`ce79869e1307ed8ee1e2baa86a412b1eb5b75d10a01006d788a6f968bcfaee94`；脚本强制校验此版本，不接受任意替换。未提交归档。Maven3.9.15发行包和已解析完整依赖的本地repository需预先存在；执行是offline，缺依赖就失败，不修改镜像/全局代理。缓存载体镜像为Ubuntu24.04/glibc的RocketMQ5.3.2固定digest，仅运行shell/JDK，**不启动另一个Broker**。Alpine/musl载体不兼容该归档。
 

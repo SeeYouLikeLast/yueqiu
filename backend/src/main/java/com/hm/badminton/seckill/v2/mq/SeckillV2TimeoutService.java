@@ -15,6 +15,8 @@ import org.springframework.stereotype.Service;
 @ConditionalOnProperty(prefix="hm.seckill-v2",name="enabled",havingValue="true")
 public class SeckillV2TimeoutService {
     private record Due(long id,LocalDateTime payExpireAt,LocalDateTime closeCheckAt){}
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.hm.badminton.config.SeckillV2Properties properties=new com.hm.badminton.config.SeckillV2Properties();
     private final JdbcTemplate jdbc;private final SeckillV2Clock clock;private final SeckillV2TimeoutPublisher publisher;
     private final SeckillV2CloseService close;
     private final SeckillV2RecoveryLedger recovery;
@@ -22,7 +24,7 @@ public class SeckillV2TimeoutService {
         this.jdbc=jdbc;this.clock=clock;this.publisher=publisher;this.close=close;this.recovery=recovery;
     }
     @Scheduled(fixedDelayString="${hm.seckill-v2.dispatch-scan-millis:1000}")
-    public void dispatchScheduled(){dispatchDue(100);}
+    public void dispatchScheduled(){dispatchDue(properties.getBatchSize());}
     public void dispatchDue(int limit){
         LocalDateTime now=clock.utcNow();
         List<Due> due=jdbc.query("select id,pay_expire_at,close_check_at from seckill_order_v2 where timeout_publish_state in ('PENDING','INFLIGHT') "+
@@ -43,8 +45,11 @@ public class SeckillV2TimeoutService {
                 var message=new TimeoutOrderMessage(Long.toString(item.id()),SeckillV2Clock.toInstant(item.payExpireAt()).toEpochMilli(),
                     SeckillV2Clock.toInstant(item.closeCheckAt()).toEpochMilli());
                 var result=publisher.send(message);
-                if(result==SeckillV2TimeoutPublisher.State.ACK)
-                    jdbc.update("update seckill_order_v2 set timeout_publish_state='PUBLISHED',updated_at=? where id=? and timeout_lease_token=? and status in ('WAIT_PAY','CLOSING')",clock.utcNow(),item.id(),token);
+                if(result==SeckillV2TimeoutPublisher.State.ACK) {
+                    // 4、只有当前租约成功提交发布事实才消除对应诊断，过期发布器不能覆盖新一轮恢复。
+                    if(jdbc.update("update seckill_order_v2 set timeout_publish_state='PUBLISHED',updated_at=? where id=? and timeout_lease_token=? and status in ('WAIT_PAY','CLOSING')",clock.utcNow(),item.id(),token)==1)
+                        recovery.resolved("timeout-publish:"+item.id());
+                }
                 else
                     jdbc.update("update seckill_order_v2 set timeout_publish_state='PENDING',timeout_next_publish_at=?,updated_at=? where id=? and timeout_lease_token=? and status in ('WAIT_PAY','CLOSING')",
                         clock.utcNow().plusSeconds(5),clock.utcNow(),item.id(),token);
@@ -59,7 +64,7 @@ public class SeckillV2TimeoutService {
         }
     }
     @Scheduled(fixedDelayString="${hm.seckill-v2.recovery-scan-millis:5000}")
-    public void reconcileScheduled(){reconcileExpired(100);}
+    public void reconcileScheduled(){reconcileExpired(properties.getBatchSize());}
     public void reconcileExpired(int limit){
         LocalDateTime now=clock.utcNow();
         List<Long> ids=jdbc.query("select id from seckill_order_v2 where (status='CLOSING' or (status='WAIT_PAY' and close_check_at<=?)) "+

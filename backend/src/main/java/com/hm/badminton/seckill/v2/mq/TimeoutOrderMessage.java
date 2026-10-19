@@ -23,10 +23,11 @@ public record TimeoutOrderMessage(String orderId,long payExpireAt,long closeChec
             try {
                 JsonNode node=json.readTree(payload),data=node.path("data");
                 if(node.path("schemaVersion").asInt()!=1 || !"ORDER_TIMEOUT".equals(node.path("eventType").asText()) ||
+                    !node.path("traceId").isTextual() || node.path("traceId").asText().isBlank() ||
                     !data.path("orderId").isTextual() || !data.path("payExpireAt").isIntegralNumber() ||
                     !data.path("closeCheckAt").isIntegralNumber())throw new IllegalArgumentException("invalid MQ2 envelope");
                 var message=new TimeoutOrderMessage(data.path("orderId").asText(),data.path("payExpireAt").asLong(),data.path("closeCheckAt").asLong());
-                if(!message.eventId().equals(node.path("eventId").asText()) || !message.orderId().equals(node.path("traceId").asText()))
+                if(!message.eventId().equals(node.path("eventId").asText()))
                     throw new IllegalArgumentException("MQ2 identity conflict");
                 return message;
             } catch(IllegalArgumentException e){throw e;}

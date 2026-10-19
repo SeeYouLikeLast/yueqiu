@@ -15,13 +15,15 @@ import org.springframework.stereotype.Service;
 public class SeckillV2PaymentRecoveryService {
     private record Due(long id,long orderId,long userId,String no,BigDecimal amount,String currency,LocalDateTime expireAt){}
     private final JdbcTemplate jdbc;private final SeckillV2Clock clock;private final MockPaymentService provider;
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.hm.badminton.config.SeckillV2Properties properties=new com.hm.badminton.config.SeckillV2Properties();
     private final SeckillV2PaymentService payments;
     private final SeckillV2RecoveryLedger recovery;
     public SeckillV2PaymentRecoveryService(JdbcTemplate jdbc,SeckillV2Clock clock,MockPaymentService provider,SeckillV2PaymentService payments,SeckillV2RecoveryLedger recovery){
         this.jdbc=jdbc;this.clock=clock;this.provider=provider;this.payments=payments;this.recovery=recovery;
     }
     @Scheduled(fixedDelayString="${hm.seckill-v2.recovery-scan-millis:5000}")
-    public void scheduled(){recoverDue(100);}
+    public void scheduled(){recoverDue(properties.getBatchSize());}
     public void recoverDue(int limit){
         LocalDateTime now=clock.utcNow();
         List<Due> due=jdbc.query("select p.id,p.order_id,o.user_id,p.merchant_payment_no,p.amount,p.currency,p.expire_at "+

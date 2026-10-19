@@ -12,6 +12,8 @@ class SeckillV2TimeoutMessageTest {
         String body=codec.encode(message);
         assertThat(body).contains("\"eventId\":\"timeout:10\"").contains("\"orderId\":\"10\"");
         assertThat(codec.decode(body)).isEqualTo(message);
+        assertThat(codec.decode(body.replace("\"traceId\":\"10\"","\"traceId\":\"independent-correlation\""))).isEqualTo(message);
+        assertThatThrownBy(()->codec.decode(body.replace("\"traceId\":\"10\"","\"traceId\":\" \""))).isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> codec.decode(body.replace("timeout:10","timeout:11")))
             .isInstanceOf(IllegalArgumentException.class);
     }

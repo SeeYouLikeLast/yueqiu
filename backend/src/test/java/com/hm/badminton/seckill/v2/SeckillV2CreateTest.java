@@ -43,6 +43,53 @@ class SeckillV2CreateTest {
         assertThat(order.getPayExpireAt()).isEqualTo(LocalDateTime.ofInstant(NOW.plusSeconds(900),ZoneOffset.UTC));
         assertThat(order.getCloseCheckAt()).isBetween(order.getPayExpireAt(),order.getPayExpireAt().plusSeconds(30));
         assertThat(order.getTimeoutPublishState().name()).isEqualTo("PENDING");
+        assertThat(snapshot(m).path("coverUrl").asText()).isEqualTo("cover");
+    }
+    com.fasterxml.jackson.databind.JsonNode snapshot(CreateOrderMessage m) {
+        try{var json=new com.fasterxml.jackson.databind.ObjectMapper();var node=json.readTree(context.getBean(SeckillOrderV2Mapper.class).selectByRequestId(m.requestId()).getProductSnapshot());
+            // H2 JSON stores a bound VARCHAR as a JSON string; MySQL stores the JSON object.
+            return node.isTextual()?json.readTree(node.asText()):node;}
+        catch(Exception e){throw new AssertionError(e);}
+    }
+    CreateOrderMessage venueMessage() {
+        jdbc.execute("create table venue(id bigint primary key,title varchar(64),cover_url varchar(64))");
+        jdbc.execute("create table venue_inventory(id bigint primary key,service_date date,start_time time,end_time time)");
+        jdbc.execute("alter table seckill_venue add column seckill_price decimal(10,2)");
+        jdbc.update("insert into venue values(6,'Court A','venue-cover')");
+        jdbc.update("insert into venue_inventory values(100,'2026-10-14','09:00:00','10:00:00')");
+        jdbc.update("insert into seckill_venue(id,venue_id,inventory_id,stock,status,start_at,end_at,flow_version,seckill_price) values(2,6,100,9,1,'2026-10-13 10:00:00','2026-10-13 12:00:00',2,88.00)");
+        jdbc.update("insert into seckill_stock_v2(type,activity_id,product_id,inventory_id,total_stock,available_stock,status,created_at,updated_at) values(1,2,6,100,2,2,'OPEN',?,?)",LocalDateTime.ofInstant(NOW,ZoneOffset.UTC),LocalDateTime.ofInstant(NOW,ZoneOffset.UTC));
+        return new CreateOrderMessage(java.util.UUID.randomUUID().toString(),"4000000000000000002","8",1,"2","6","100",1,"88.00","CNY",NOW.toEpochMilli()-1000,NOW.toEpochMilli()+29000,1,"b".repeat(64));
+    }
+    @Test void venueSnapshotSurvivesMutableCatalogAndInventoryEditsAndReplay() {
+        var m=venueMessage(); assertThat(service.createPendingOrder(m).outcome()).isEqualTo("CREATED");
+        jdbc.update("update venue set title='Renamed',cover_url=null");
+        jdbc.update("update venue_inventory set service_date='2026-11-01',start_time='13:00:00',end_time='14:00:00'");
+        assertThat(service.createPendingOrder(m).outcome()).isEqualTo("EXISTING");
+        var frozen=snapshot(m);
+        assertThat(frozen.path("productName").asText()).isEqualTo("Court A");
+        assertThat(frozen.path("coverUrl").asText()).isEqualTo("venue-cover");
+        assertThat(frozen.path("serviceDate").asText()).isEqualTo("2026-10-14");
+        assertThat(frozen.path("startTime").asText()).isEqualTo("09:00");
+        assertThat(frozen.path("endTime").asText()).isEqualTo("10:00");
+    }
+    @Test void venueMissingSessionIsRejectedAndEquipmentNullableCoverIsFrozenSafely() {
+        var m=venueMessage();jdbc.update("update venue_inventory set end_time=null");
+        assertThat(service.createPendingOrder(m).reasonCode()).isEqualTo("ACTIVITY_UNAVAILABLE");
+        jdbc.update("update equipment set cover_url=null");
+        var equipment=message(4000000000000000003L,9,1,NOW.toEpochMilli()+29000);
+        assertThat(service.createPendingOrder(equipment).outcome()).isEqualTo("CREATED");
+        assertThat(snapshot(equipment).has("coverUrl")).isTrue();
+        assertThat(snapshot(equipment).path("coverUrl").isNull()).isTrue();
+    }
+    @Test @EnabledIfSystemProperty(named="seckillV2.mysql",matches="true")
+    void historicalVenueOrderViewUsesFrozenNameAfterCatalogEdit() {
+        var m=venueMessage();service.createPendingOrder(m);jdbc.update("update venue set title='Renamed'");
+        var query=new com.hm.badminton.seckill.v2.service.SeckillV2QueryService(
+            context.getBean(SeckillActivityV2Mapper.class),context.getBean(SeckillStockMapper.class),
+            context.getBean(SeckillRequestMapper.class),context.getBean(SeckillOrderV2Mapper.class),
+            org.mockito.Mockito.mock(com.hm.badminton.seckill.v2.redis.SeckillV2RedisGateway.class),new SeckillV2Clock(Clock.fixed(NOW,ZoneOffset.UTC)));
+        assertThat(query.order(8,Long.parseLong(m.orderId())).productName()).isEqualTo("Court A");
     }
     @Test void abortFirstCreatesTombstoneAndLateDeliveryNeverMovesStock() {
         var m=message(4000000000000000001L,7,1,NOW.toEpochMilli()+29000);
