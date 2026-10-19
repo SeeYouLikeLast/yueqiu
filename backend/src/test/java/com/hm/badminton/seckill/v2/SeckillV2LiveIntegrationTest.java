@@ -44,10 +44,22 @@ class SeckillV2LiveIntegrationTest {
         await("MQ1 order commit",()->count("select count(*) from seckill_order_v2 where request_id='"+id+"'")==1);
         long order=f.jdbc.queryForObject("select id from seckill_order_v2 where request_id=?",Long.class,id);
         var receipt=f.app.getBean(com.hm.badminton.seckill.v2.redis.SeckillV2RedisGateway.class).readExisting(2,activity,id);
-        assertThat(f.app.getBean(SeckillV2CreatePublisher.class).send(receipt.message())).isEqualTo(SeckillV2CreatePublisher.State.ACK);
+        publishCreateAndAwaitAck(receipt.message());
         data(request("POST","/seckill/v2/2/"+activity+"/requests",owner,"{\"requestId\":\""+id+"\"}"));
         assertThat(count("select count(*) from seckill_order_v2 where request_id='"+id+"'")).isEqualTo(1);
+        assertThat(count("select count(*) from seckill_qualification_v2 where activity_id="+activity)).isEqualTo(1);
+        assertThat(count("select available_stock from seckill_stock_v2 where activity_id="+activity)).isEqualTo(3);
+        assertThat(count("select locked_stock from seckill_stock_v2 where activity_id="+activity)).isEqualTo(1);
+        assertThat(count("select total_stock-available_stock-locked_stock-sold_stock from seckill_stock_v2 where activity_id="+activity)).isZero();
         return order;
+    }
+    void publishCreateAndAwaitAck(CreateOrderMessage message) throws Exception {
+        long before=f.deliveryEvidence.checkpoint();
+        assertThat(f.app.getBean(SeckillV2CreatePublisher.class).send(message)).isEqualTo(SeckillV2CreatePublisher.State.ACK);
+        String publication=f.deliveryEvidence.publicationAfter(before,message.eventId()).orElseThrow(()->new AssertionError("MQ1 publication hook missing"));
+        // A later original ACK has the same event ID but a different client message ID and cannot satisfy this wait.
+        await("new MQ1 publication consumed and ACKed",()->f.deliveryEvidence.acknowledgedAfter(before,message.eventId(),publication));
+        System.out.println("LIVE_MQ1_ACK event="+message.eventId()+" message="+publication);
     }
     JsonNode payment(long order) throws Exception {return data(request("POST","/seckill/v2/orders/"+order+"/payments",owner,"{}"));}
     MockPaymentService.Fact pay(JsonNode payment) throws Exception {
@@ -245,13 +257,15 @@ class SeckillV2LiveIntegrationTest {
             assertThat(count("select available_stock from seckill_stock_v2 where activity_id="+activity)).isEqualTo(4);
             assertThat(count("select locked_stock from seckill_stock_v2 where activity_id="+activity)).isZero();
         }finally{f.jdbc.execute("alter table seckill_reservation_v2 drop check live_reject_create");}
-        f.app.getBean(SeckillV2CreatePublisher.class).send(message);
-        await("MQ1 retry same identity commits",()->count("select count(*) from seckill_order_v2 where activity_id="+activity)==1);
+        publishCreateAndAwaitAck(message);
+        assertThat(count("select count(*) from seckill_order_v2 where activity_id="+activity)).isEqualTo(1);
+        assertThat(count("select count(*) from seckill_qualification_v2 where activity_id="+activity)).isEqualTo(1);
+        assertThat(count("select available_stock from seckill_stock_v2 where activity_id="+activity)).isEqualTo(3);
         assertThat(count("select locked_stock from seckill_stock_v2 where activity_id="+activity)).isEqualTo(1);
+        assertThat(count("select total_stock-available_stock-locked_stock-sold_stock from seckill_stock_v2 where activity_id="+activity)).isZero();
         long abortedActivity=f.activity(92013);var aborted=reserveMessage(abortedActivity);
         f.app.getBean(SeckillV2OrderService.class).abortRequest(aborted,"QUEUE_TIMEOUT");
-        f.app.getBean(SeckillV2CreatePublisher.class).send(aborted);
-        await("MQ1 ACK after abort tombstone",()->f.consumed.stream().anyMatch(c->c.eventId().equals(aborted.eventId())&&c.success()));
+        publishCreateAndAwaitAck(aborted);
         f.app.getBean(SeckillV2RecoveryService.class).syncRedis();
         assertThat(count("select count(*) from seckill_order_v2 where activity_id="+abortedActivity)).isZero();
         assertThat(count("select available_stock from seckill_stock_v2 where activity_id="+abortedActivity)).isEqualTo(4);

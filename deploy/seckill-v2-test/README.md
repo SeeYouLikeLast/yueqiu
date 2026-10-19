@@ -11,6 +11,8 @@
 ./deploy/seckill-v2-test/prepare.ps1 -Start
 $env:SECKILL_V2_TEST_MYSQL_PASSWORD = 'isolated-v2-test-only'
 ./deploy/seckill-v2-test/verify.ps1 -Live
+# 只渲染生产配置：逐项缺失应拒绝、完整注入应一致；不启动生产容器。
+./deploy/seckill-v2-test/verify-production-config.ps1
 ```
 
 `prepare.ps1` 校验 compose、检查四个隔离端口、显式创建三个 Topic 与四个消费组。Topic 必须先于应用启动可用；不能依赖第一条启动探针临时建 Topic 后立刻获取路由。首次创建后若 MySQL 尚在初始化，等待就绪再运行；脚本错误会停止，不掩盖失败。未运行任何实际部署。
@@ -33,8 +35,49 @@ cd backend
 mvn -B '-Dtest=SeckillV2BrowserSessionTest' '-DseckillV2.live=true' '-DseckillV2.browser=true' test
 ```
 
-会话启动后输出 `BROWSER_READY` 的临时 token、活动编号和精确临时库名，最多保留 45 分钟。仅将该 token 用于当前隔离环境；测试结果中不保存它。为支持真实UI登录，测试另为`test93001@example.invalid`预置一次性验证码`629301`（15分钟TTL）；选择原登录表单的验证码登录，直接提交，不点击发验证码。该fixture既不调用SMTP发验证码，也不修改Auth；成功登录按原逻辑消费验证码。会话恢复默认扫描频率以便支付通知/MQ3自动推进。前端需要 `VITE_SECKILL_V2_ENABLED=true`；现有 Vite 代理指向本地 8088。若 8088 已占用，停止本次启动并另设测试专用代理，不能终止占用者。
+会话启动后输出 `BROWSER_READY` 的临时 token、活动编号和精确临时库名，最多保留 45 分钟。该 token 仅用于当前隔离环境，会出现在本地进程stdout/ignored运行日志；不得提交或分享日志，清理fixture会删除其Redis登录键。为支持真实UI登录，测试另为`test93001@example.invalid`预置一次性验证码`629301`（15分钟TTL）；选择原登录表单的验证码登录，直接提交，不点击发验证码。该fixture既不调用SMTP发验证码，也不修改Auth；成功登录按原逻辑消费验证码。会话恢复默认扫描频率以便支付通知/MQ3自动推进。前端需要 `VITE_SECKILL_V2_ENABLED=true`；现有 Vite 代理指向本地 8088。若 8088 已占用，停止本次启动并另设测试专用代理，不能终止占用者。
 
 不要并发运行两个使用不同数据库却共用上述固定 Topic/消费组的测试会话；消息可能被另一数据库的消费者领取。双实例能力测试在同一临时数据库内执行。
+
+## 同 WSL 时钟的 Linux/JDK21 对照执行
+
+这不是 Windows 路径的绕过开关：它只把应用与已运行的隔离 Broker 放在同一 WSL 内核时钟下，保持500ms早投递门限、总8秒启动预算和业务期限。唯一完整对照运行9/9通过；Windows历史失败仍未消除。首次探针的wall/monotonic样本也有差异，不能由一次成功推断时钟根因或稳定性。不要循环执行追绿，不要修改系统时钟。先按上文准备三Topic/四group，停止其他使用相同Topic的测试应用。
+
+准备完整 Linux x64 **glibc** JDK21归档（不是JRE），下载源为[官方Adoptium元数据API](https://api.adoptium.net/v3/assets/latest/21/hotspot?architecture=x64&image_type=jdk&os=linux&vendor=eclipse)。本次使用[Temurin21.0.12.1+1归档](https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.12.1%2B1/OpenJDK21U-jdk_x64_linux_hotspot_21.0.12.1_1.tar.gz)，207473347字节，SHA256=`ce79869e1307ed8ee1e2baa86a412b1eb5b75d10a01006d788a6f968bcfaee94`；脚本强制校验此版本，不接受任意替换。未提交归档。Maven3.9.15发行包和已解析完整依赖的本地repository需预先存在；执行是offline，缺依赖就失败，不修改镜像/全局代理。缓存载体镜像为Ubuntu24.04/glibc的RocketMQ5.3.2固定digest，仅运行shell/JDK，**不启动另一个Broker**。Alpine/musl载体不兼容该归档。
+
+以下在WSL shell运行，先改四个本地路径并检查。密码通过环境传入，禁止使用生产口令；本目录的公开一次性隔离口令见上文。载体临时工作卷接收源码和缓存副本，原始目录全部只读，不与Windows target冲突。时区仅固定测试JVM为Asia/Shanghai，不修改时钟。
+
+```sh
+task6_root=/mnt/d/Program/java/hm/hm-badminton-seckill-v2
+task6_jdk=/absolute/path/temurin21-linux-x64.tar.gz
+task6_maven=/mnt/d/ProgramApp/Java/Maven/apache-maven-3.9.15
+task6_m2=/mnt/c/Users/Liu/.m2/repository
+: "${SECKILL_V2_TEST_MYSQL_PASSWORD:?export disposable test credential first}"
+task6_exp=hm-sk-v2-linux-$(cat /proc/sys/kernel/random/uuid)
+task6_logdir="$task6_root/.superpowers/sdd/2026-10-13-seckill-three-mq/$task6_exp"
+mkdir -p "$task6_logdir"
+docker volume create --label hm.seckill.experiment=true "$task6_exp"
+docker run --pull never --name "$task6_exp" --network host --user 0:0 --read-only \
+  --cap-drop ALL --security-opt no-new-privileges --memory 4g --cpus 4 \
+  --tmpfs /tmp:rw,exec,size=256m \
+  --mount "type=volume,source=$task6_exp,target=/experiment" \
+  --mount "type=bind,source=$task6_root/backend,target=/readonly-src,readonly" \
+  --mount "type=bind,source=$task6_m2,target=/readonly-m2,readonly" \
+  --mount "type=bind,source=$task6_maven,target=/readonly-maven,readonly" \
+  --mount "type=bind,source=$task6_jdk,target=/readonly-jdk.tar.gz,readonly" \
+  --mount "type=bind,source=$task6_root/deploy/seckill-v2-test/verify-linux.sh,target=/run-experiment.sh,readonly" \
+  -e SECKILL_V2_TEST_MYSQL_PASSWORD --entrypoint /bin/sh \
+  docker.m.daocloud.io/apache/rocketmq@sha256:4a80ff5cd4b0a3d3ef6dc338ce2028a85bd995648cb3aa5c3e753746d2dbc587 \
+  /run-experiment.sh > "$task6_logdir/run.log" 2>&1
+task6_exit=$?
+printf 'container/test exit=%s\n' "$task6_exit"
+docker cp "$task6_exp:/experiment/surefire-reports" "$task6_logdir/"
+# 核实上面生成的确切名称后，只清理本次载体和副本卷；不停止四个隔离依赖。
+docker inspect "$task6_exp" --format '{{.State.Status}} {{.State.ExitCode}}'
+docker rm -v "$task6_exp"
+docker volume rm "$task6_exp"
+```
+
+`verify-linux.sh`先以`mktemp -d /experiment/hm-sk-v2-linux.XXXXXXXX`创建自身目录并校验前缀，校验归档后以`cp -R`拷贝源码与依赖，仅在该**副本**下删除`_remote.repositories`镜像来源记录以支持离线复用；原缓存/传入源码不变，不删除传入路径。脚本不拉镜像或操作其他容器，README命令用`--pull never`只接受已审查缓存。JDK版本/进程时区、起止UTC、Maven结果均输出，单次Maven最多180秒（124表示超时，不是通过）。九场景中的SQL约束异常/SMTP拒绝日志是预期故障注入，最终仍须检查Surefire计数和实际退出码，不能只看局部成功行。相对本次实际成功对照，该脚本新增自身mktemp边界和外部执行上限并做语法/安全检查；没有因此重跑九场景，不能声称这些包装改动已额外实测完整suite。
 
 清理只能在任务资源完成交接后针对这个确切 compose 项目进行。脚本不自动停止依赖，也不调整 WSL/宿主机时钟。生产时间同步、Redis/Broker 容灾、容量与邮件入箱均未由此测试环境验证。

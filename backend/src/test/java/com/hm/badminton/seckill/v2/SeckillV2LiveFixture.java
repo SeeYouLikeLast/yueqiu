@@ -32,6 +32,7 @@ final class SeckillV2LiveFixture implements AutoCloseable {
     final List<TimerObservation> timers=new java.util.concurrent.CopyOnWriteArrayList<>();
     record Consumption(String eventId,boolean success) {}
     final List<Consumption> consumed=new java.util.concurrent.CopyOnWriteArrayList<>();
+    final SeckillV2MqDeliveryEvidence deliveryEvidence=new SeckillV2MqDeliveryEvidence();
     final Map<String,Long> timerSentNanos=new java.util.concurrent.ConcurrentHashMap<>();
     SeckillV2LiveFixture() throws Exception {
         if(!Boolean.getBoolean("seckillV2.live"))throw new IllegalStateException("explicit -DseckillV2.live=true required");
@@ -86,7 +87,13 @@ final class SeckillV2LiveFixture implements AutoCloseable {
                                 System.out.println("LIVE_TIMER_SEND probe="+message.probeId()+" due="+message.dueAt()+" instant="+Instant.now().toEpochMilli()+" millis="+System.currentTimeMillis());
                             }catch(IllegalArgumentException ignored){}
                         }
-                        public void sendMessageAfter(org.apache.rocketmq.client.hook.SendMessageContext context){}
+                        public void sendMessageAfter(org.apache.rocketmq.client.hook.SendMessageContext context){
+                            var sent=context.getSendResult();
+                            if(sent==null||sent.getSendStatus()!=org.apache.rocketmq.client.producer.SendStatus.SEND_OK)return;
+                            try{String event=new com.fasterxml.jackson.databind.ObjectMapper().readTree(context.getMessage().getBody()).path("eventId").asText();
+                                deliveryEvidence.publication(event,sent.getMsgId());
+                            }catch(java.io.IOException e){throw new java.io.UncheckedIOException(e);}
+                        }
                     });
                 e.getApplicationContext().getBeansOfType(org.apache.rocketmq.spring.support.DefaultRocketMQListenerContainer.class)
                     .forEach((name,c)->{
@@ -109,6 +116,7 @@ final class SeckillV2LiveFixture implements AutoCloseable {
                                 context.getMsgList().forEach(m->{try{
                                     String eventId=new com.fasterxml.jackson.databind.ObjectMapper().readTree(m.getBody()).path("eventId").asText();
                                     consumed.add(new Consumption(eventId,context.isSuccess()));
+                                    deliveryEvidence.consumption(eventId,m.getProperty(org.apache.rocketmq.common.message.MessageConst.PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX),context.isSuccess());
                                 }catch(java.io.IOException e){throw new java.io.UncheckedIOException(e);}});
                             }
                         });
