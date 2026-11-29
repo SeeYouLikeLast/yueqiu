@@ -48,6 +48,7 @@ class SeckillV2RecoveryTest {
         assertThat(jdbc.queryForObject("select count(*) from seckill_order_v2",Integer.class)).isZero();
         assertThat(redis.opsForValue().get(SeckillV2RedisGateway.prefix(2,1)+":e:1:stock")).isEqualTo("2");
         assertThat(context.getBean(SeckillV2OrderService.class).createPendingOrder(message).outcome()).isEqualTo("REJECTED");
+        org.springframework.test.util.ReflectionTestUtils.setField(recovery,"transactions",context.getBean(org.springframework.transaction.PlatformTransactionManager.class));
         recovery.syncRedis();
         assertThat(jdbc.queryForObject("select redis_sync_state from seckill_request_v2 where request_id=?",String.class,message.requestId())).isEqualTo("DONE");
     }
@@ -60,6 +61,7 @@ class SeckillV2RecoveryTest {
         }
         var recovery=new SeckillV2RecoveryService(gateway,mock(SeckillV2AdmissionService.class),context.getBean(SeckillV2OrderService.class),context.getBean(SeckillStockMapper.class),context.getBean(SeckillRequestMapper.class),mock(SeckillV2MessageQuarantine.class),new SeckillV2Clock(Clock.fixed(NOW.plusSeconds(31),ZoneOffset.UTC)));
         var properties=new com.hm.badminton.config.SeckillV2Properties();properties.setBatchSize(1);
+        org.springframework.test.util.ReflectionTestUtils.setField(recovery,"transactions",context.getBean(org.springframework.transaction.PlatformTransactionManager.class));
         org.springframework.test.util.ReflectionTestUtils.setField(recovery,"properties",properties);
         recovery.retryAdmission();assertThat(jdbc.queryForObject("select count(*) from seckill_request_v2",Integer.class)).isEqualTo(1);
         recovery.retryAdmission();assertThat(jdbc.queryForObject("select count(*) from seckill_request_v2",Integer.class)).isEqualTo(2);

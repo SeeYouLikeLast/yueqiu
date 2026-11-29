@@ -87,7 +87,7 @@ export async function streamApi(
 
   const response = await fetch(`${API_BASE}${url}`, { ...options, headers })
   if (!response.ok) {
-    throw new Error(await responseError(response))
+    throw new ApiError(await responseError(response), response.status)
   }
   if (!response.body) {
     throw new Error('当前浏览器不支持流式响应')

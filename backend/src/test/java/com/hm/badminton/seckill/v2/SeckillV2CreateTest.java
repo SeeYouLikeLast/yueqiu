@@ -176,7 +176,25 @@ class SeckillV2CreateTest {
             assertThat(creator.get(10,java.util.concurrent.TimeUnit.SECONDS).outcome()).isEqualTo("CREATED");
         }
     }
+    @Test void creationPublishesCommittedNotificationThroughInjectedHub() throws Exception {
+        var hub=context.getBean(com.hm.badminton.seckill.v2.events.SeckillEventHub.class);
+        var users=new com.hm.badminton.utils.UserContext();
+        users.set(new com.hm.badminton.dto.LoginUser(7L,"","","",""));
+        try {
+            var mvc=org.springframework.test.web.servlet.setup.MockMvcBuilders.standaloneSetup(
+                new com.hm.badminton.seckill.v2.events.SeckillEventController(hub,users)).build();
+            var response=mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get("/seckill/v2/events")).andReturn().getResponse();
+            var m=message(4000000000000000001L,7,1,NOW.toEpochMilli()+29000);
+            assertThat(service.createPendingOrder(m).outcome()).isEqualTo("CREATED");
+            long deadline=System.nanoTime()+2_000_000_000L;
+            while(!response.getContentAsString().contains(m.requestId()) && System.nanoTime()<deadline)Thread.sleep(10);
+            assertThat(response.getContentAsString()).contains("seckill.changed",m.requestId(),m.orderId());
+            assertThat(number("select count(*) from seckill_order_v2 where status='WAIT_PAY'")).isEqualTo(1);
+        } finally {users.clear();}
+    }
     @Configuration static class Config {
+        @Bean com.hm.badminton.seckill.v2.events.SeckillEventHub eventHub(){return new com.hm.badminton.seckill.v2.events.SeckillEventHub();}
+
         @Bean SeckillActivityV2Mapper activities(SqlSessionTemplate s) {return s.getMapper(SeckillActivityV2Mapper.class);}
         @Bean SeckillRequestMapper requests(SqlSessionTemplate s) {return s.getMapper(SeckillRequestMapper.class);}
         @Bean SeckillQualificationMapper qualifications(SqlSessionTemplate s) {

@@ -454,7 +454,8 @@ type ProfileView = 'orders' | 'paid' | 'cart'
 const authToken = ref(getToken())
 // 1、前后端分别显式启用；关闭或读取失败时，v2 活动不能转交旧版同步抢购入口。
 const seckillV2Enabled = import.meta.env.VITE_SECKILL_V2_ENABLED === 'true'
-const v2 = reactive(useSeckillCheckout(authToken, { enabled: seckillV2Enabled, onAuthExpired: resetLoginState }))
+const v2 = reactive(useSeckillCheckout(authToken, { enabled: seckillV2Enabled, onAuthExpired: handleV2AuthExpired }))
+const v2AuthChecking = ref('')
 const v2Activities = ref<SeckillV2Activity[]>([])
 const v2ActivitiesError = ref('')
 const v2ActivitiesLoading = ref(false)
@@ -817,7 +818,7 @@ watch([activeTab, selectedPlace, venueSaleView, blogComposerVisible], () => {
 
 const v2ActivityType = computed<SeckillType>(() => activeTab.value === 'equipment' ? 2 : 1)
 const v2ActivitiesVisible = computed(() => seckillV2Enabled && !blogComposerVisible.value &&
-  (activeTab.value === 'equipment' || (activeTab.value === 'home' && !selectedPlace.value && !venueSaleView.value)))
+  activeTab.value === 'equipment')
 watch([authToken, activeTab, selectedSport, () => productQuery.categoryId, v2ActivitiesVisible], () => {
   void loadV2Activities()
 }, { immediate: true, flush: 'sync' })
@@ -826,7 +827,8 @@ async function loadV2Activities() {
   v2ActivitiesController?.abort()
   v2ActivitiesController = null
   v2Activities.value = []; v2ActivitiesError.value = ''; v2ActivitiesLoading.value = false
-  if (!v2ActivitiesVisible.value || !authToken.value) return
+  // 活动是公开商品信息：游客也加载；身份校验留在点击抢购时。
+  if (!v2ActivitiesVisible.value) return
   if (getToken() !== authToken.value) {
     v2ActivitiesError.value = '登录状态已变化，请刷新页面后继续'
     return
@@ -857,7 +859,30 @@ async function loadV2Activities() {
 
 async function submitV2Seckill(activity: SeckillV2Activity) {
   if (!requireLogin('请先登录后参与秒杀')) return
-  await v2.start(activity.type, activity.activityId)
+  if (v2AuthChecking.value) return
+  // 1、Token 存在不代表 Redis 会话有效；先验证身份，再展示排队界面和提交订单。
+  const token = authToken.value
+  if (getToken() !== token) { message.value = '登录状态已变化，请刷新页面后重试'; return }
+  v2AuthChecking.value = activity.activityId
+  const check = new AbortController()
+  const timeout = setTimeout(() => check.abort(), 5000)
+  let verified = false
+  try {
+    await api('/auth/me', { signal: check.signal })
+    if (check.signal.aborted) throw new DOMException('Timeout', 'TimeoutError')
+    verified = authToken.value === token && getToken() === token
+  } catch (e) {
+    // 2、忽略已切换身份的旧响应，避免退出另一个刚登录的账号。
+    if (authToken.value !== token || getToken() !== token) return
+    if (e instanceof ApiError && (e.status === 401 || e.code === 401)) handleV2AuthExpired()
+    else message.value = check.signal.aborted ? '登录状态验证超时，请重试' : '暂时无法验证登录状态，请稍后重试'
+  } finally {
+    clearTimeout(timeout)
+    v2AuthChecking.value = ''
+  }
+  if (!verified) return
+  if (v2.hasAttempt && v2.activeActivityId === activity.activityId) { await v2.openResult(); return }
+  await v2.start(activity.type, activity.activityId, { productName: activity.productName, amount: activity.seckillPrice })
   ordersLoaded.value = false
 }
 
@@ -870,7 +895,7 @@ function v2OrderCards(type: SeckillType) {
 }
 
 async function refreshV2Orders() {
-  await Promise.all([v2.loadOrders(1, v2.pages[1]), v2.loadOrders(2, v2.pages[2])])
+  await v2.loadOrders(2, v2.pages[2])
 }
 
 watch(message, (value) => {
@@ -1001,9 +1026,10 @@ function placeImageFallback(event: Event, place: Place, layout: ListCoverLayout 
   image.src = listSvgCover('place', place.name, place.sportCode, place.area || place.city, layout)
 }
 
-function equipmentListCover(item: Pick<EquipmentItem, 'name' | 'sportCode' | 'categoryName'> | SeckillActivity) {
+function equipmentListCover(item: Pick<EquipmentItem, 'name' | 'sportCode' | 'categoryName'> | SeckillActivity | SeckillV2Activity) {
   const title = 'name' in item ? item.name : item.productName
-  return listSvgCover('equipment', title, item.sportCode, item.categoryName)
+  const sport = 'sportCode' in item ? item.sportCode : inferSportCode(title)
+  return listSvgCover('equipment', title, sport, 'categoryName' in item ? item.categoryName : undefined)
 }
 
 function inferSportCode(...values: Array<string | undefined>) {
@@ -1180,6 +1206,14 @@ function resetLoginState() {
   profileOrderPageVisible.value = false
   profileEditorVisible.value = false
   resetAgentChat()
+}
+
+function handleV2AuthExpired() {
+  // 3、抢购、轮询或付款任一阶段收到 401，立即清理收银台并打开登录页。
+  const returnTab = activeTab.value
+  resetLoginState()
+  openAuthPage(returnTab)
+  message.value = '登录已过期，请重新登录后继续'
 }
 
 function handleRequestError(error: unknown) {
@@ -1831,7 +1865,7 @@ async function loadOrderBundle(force = false) {
     return
   }
   if (ordersLoaded.value && !force) return
-  await Promise.all([loadVenueOrders(), loadEquipmentOrders(), ...(seckillV2Enabled ? [v2.loadOrders(1), v2.loadOrders(2)] : [])])
+  await Promise.all([loadVenueOrders(), loadEquipmentOrders(), ...(seckillV2Enabled ? [v2.loadOrders(2)] : [])])
   ordersLoaded.value = true
 }
 
@@ -4077,33 +4111,7 @@ onBeforeUnmount(() => {
           <X :size="14" />
         </button>
       </div>
-      <section v-if="seckillV2Enabled && loggedIn && (v2.hasAttempt || v2.error || v2.request?.state === 'FAILED' || v2.request?.state === 'CLOSED')" class="seckill-v2-state" aria-live="polite">
-        <strong>秒杀 v2</strong>
-        <p v-if="v2.order">订单状态：{{ v2OrderStatus(v2.order.status) }}<span v-if="v2.order.releasePending"> · 资源释放处理中</span></p>
-        <p v-else-if="v2.request">请求状态：{{ v2.request.state }}<span v-if="v2.request.reasonCode"> · {{ v2.request.reasonCode }}</span><span v-if="v2.request.releasePending"> · 资源释放处理中</span></p>
-        <p v-else>请求结果确认中，请使用原请求重试。</p>
-        <p v-if="v2.error" role="alert">{{ v2.error }}</p>
-        <button v-if="v2.hasAttempt" type="button" class="ghost" :disabled="v2.busy" @click="v2.retry()">查询 / 重试原请求</button>
-        <button v-if="v2.order" type="button" class="ghost" :disabled="v2.busy" @click="v2.openOrder(v2.order.orderId)">打开收银台</button>
-      </section>
-      <section v-if="v2ActivitiesVisible" class="equipment-flash seckill-v2-activities">
-        <div class="flash-head"><div><span>独立秒杀流程 · 模拟支付</span><strong>{{ v2ActivityType === 1 ? '场所秒杀 v2' : '装备秒杀 v2' }}</strong></div>
-          <button class="ghost" type="button" :disabled="v2ActivitiesLoading" @click="loadV2Activities">刷新</button>
-        </div>
-        <p v-if="!loggedIn">登录后查看秒杀活动 <button class="ghost" type="button" @click="openAuthPage()">登录</button></p>
-        <p v-else-if="v2ActivitiesLoading">正在加载秒杀活动…</p>
-        <p v-else-if="v2ActivitiesError" role="alert">{{ v2ActivitiesError }}，请稍后刷新。</p>
-        <p v-else-if="!v2Activities.length">暂无可展示的 v2 活动</p>
-        <article v-for="activity in v2Activities" :key="activity.activityId" class="deal-row flash-row">
-          <img :src="activity.coverUrl || FALLBACK_IMAGE" :alt="activity.productName" loading="lazy" @error="imageFallback($event)" />
-          <div><h3>{{ activity.productName }}</h3>
-            <p v-if="activity.type === 1">{{ activity.serviceDate }} {{ activity.startTime }}–{{ activity.endTime }}</p>
-            <p>每人限购 1 份 · 成单后限时支付</p><strong>¥{{ activity.seckillPrice }}</strong>
-          </div>
-          <button type="button" class="primary" :disabled="!activity.purchasable || v2.busy || v2.hasAttempt" @click="submitV2Seckill(activity)">{{ activity.purchasable ? '参与秒杀' : '暂不可购' }}</button>
-        </article>
-      </section>
-      <section v-if="blogComposerVisible" class="page-stack blog-publish-page">
+  <section v-if="blogComposerVisible" class="page-stack blog-publish-page">
         <div class="section-title publish-title">
           <div>
             <span>分享体验</span>
@@ -4659,7 +4667,22 @@ onBeforeUnmount(() => {
             </button>
           </div>
         </div>
-        <section v-if="filteredSeckillActivities.length" class="equipment-flash">
+        <!-- 装备切换后沿用原秒杀位置；请求失败仍留在 V2，不回退旧下单接口。场所入口保持原样。 -->
+        <section v-if="seckillV2Enabled" class="equipment-flash seckill-v2-activities">
+          <div class="flash-head"><div><span>限时库存 · 模拟支付</span><strong>秒杀装备</strong></div>
+            <button class="ghost" type="button" :disabled="v2ActivitiesLoading" @click="loadV2Activities"><Zap :size="15" /> 刷新</button>
+          </div>
+          <p v-if="v2ActivitiesLoading">正在加载秒杀活动…</p>
+          <p v-else-if="v2ActivitiesError" role="alert">{{ v2ActivitiesError }}，请稍后刷新。</p>
+          <p v-else-if="!v2Activities.length">暂无装备秒杀活动</p>
+          <article v-for="activity in v2Activities" :key="activity.activityId" class="deal-row flash-row">
+            <img :src="equipmentListCover(activity)" :alt="activity.productName" loading="lazy" decoding="async" />
+            <div><h3>{{ activity.productName }}</h3><p>每人限购 1 件 · 成单后限时支付</p><strong>¥{{ activity.seckillPrice }}</strong></div>
+            <!-- 游客保留登录入口；登录后才按活动可购状态和进行中的请求禁用按钮。 -->
+            <button type="button" class="primary" :disabled="!!v2AuthChecking || (loggedIn && !(v2.hasAttempt && v2.activeActivityId === activity.activityId) && (!activity.purchasable || v2.busy || v2.hasAttempt))" @click="submitV2Seckill(activity)">{{ v2AuthChecking === activity.activityId ? '验证登录…' : loggedIn && v2.hasAttempt && v2.activeActivityId === activity.activityId ? '查看抢购结果' : !loggedIn || activity.purchasable ? '抢购' : '暂不可购' }}</button>
+          </article>
+        </section>
+        <section v-else-if="filteredSeckillActivities.length" class="equipment-flash">
           <div class="flash-head">
             <div>
               <span>限时库存</span>
@@ -5244,10 +5267,9 @@ onBeforeUnmount(() => {
         </section>
 
         <section v-if="seckillV2Enabled && profileMode === 'me' && loggedIn && profileOrderPageVisible && (profileView === 'orders' || profileView === 'paid')" class="profile-orders seckill-v2-orders">
-          <div class="section-title compact-title"><strong>秒杀 v2 订单</strong><button type="button" class="ghost" @click="refreshV2Orders">刷新</button></div>
+          <div class="section-title compact-title"><strong>装备秒杀订单</strong><button type="button" class="ghost" @click="refreshV2Orders">刷新</button></div>
           <p v-if="v2.ordersError" role="alert">{{ v2.ordersError }}</p>
-          <section v-for="type in ([1, 2] as const)" :key="type">
-            <h3>{{ type === 1 ? '秒杀场所' : '秒杀装备' }}</h3>
+          <section v-for="type in ([2] as const)" :key="type">
             <p v-if="v2.ordersLoading[type]">正在读取订单…</p>
             <p v-else-if="!v2OrderCards(type).length">当前页暂无{{ profileView === 'paid' ? '已支付' : '' }}秒杀订单</p>
             <article v-for="order in v2OrderCards(type)" :key="`v2-${order.orderId}`" class="order-card">
@@ -5313,10 +5335,12 @@ onBeforeUnmount(() => {
       </section>
     </main>
 
-    <SeckillCashierModal v-if="seckillV2Enabled && v2.modalVisible && v2.order" :order="v2.order" :payment="v2.payment"
+    <SeckillCashierModal v-if="seckillV2Enabled && v2.modalVisible" :order="v2.order" :payment="v2.payment" :preview="v2.preview"
+      :cover="v2.order || v2.preview ? equipmentListCover({ name: v2.order?.productName || v2.preview?.productName || '', sportCode: inferSportCode(v2.order?.productName || v2.preview?.productName) || '', categoryName: '' }) : undefined"
+      :failed="!v2.order && (!v2.hasAttempt || v2.request?.state === 'FAILED' || v2.request?.state === 'CLOSED')" :waiting-long="v2.waitingLong" :reason="v2.request?.reasonCode" :releasing="v2.request?.releasePending"
       :busy="v2.busy" :remaining-ms="v2.remainingMs" :can-pay="v2.canPay" :can-confirm="v2.canConfirm" :can-reconcile="v2.canReconcile"
-      :error="v2.error" :notice="v2.notice" @close="v2.closeModal()" @create-payment="v2.createPayment()"
-      @confirm="v2.confirm()" @cancel="v2.cancel()" @reconcile="v2.reconcile()" @refresh="v2.refresh()" />
+      :error="v2.error" :notice="v2.notice" @close="v2.closeModal()"
+      @confirm="v2.confirm()" @cancel="v2.cancel()" @reconcile="v2.reconcile()" @refresh="v2.refresh()" @retry="v2.retry()" />
 
     <button
       v-if="showAgentFab"

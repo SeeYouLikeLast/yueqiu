@@ -14,6 +14,10 @@ import java.util.*;
 @Service
 @ConditionalOnProperty(prefix="hm.seckill-v2",name="enabled",havingValue="true")
 public class SeckillV2OrderService {
+    @org.springframework.beans.factory.annotation.Autowired(required=false)
+    private com.hm.badminton.seckill.v2.events.SeckillEventHub events;
+    private void notifyChange(long user,String request,Long order){if(events!=null)events.changed(user,request,order==null?null:order.toString());}
+
     public static class IdentityConflict extends IllegalArgumentException { public IdentityConflict(){super("request identity conflict");} }
     public record CreateResult(String outcome,Long orderId,String reasonCode) {}
     private final SeckillRequestMapper requests; private final SeckillQualificationMapper qualifications;
@@ -52,6 +56,7 @@ public class SeckillV2OrderService {
     private CreateResult reject(RequestRow r,CreateOrderMessage m,String reason,RequestState state) {
         if(requests.markTerminal(r.getRequestId(),RequestState.RECEIVED,state,reason,clock.utcNow())!=1 ||
            requests.scheduleRedisSync(r.getRequestId(),m.epoch(),RedisAction.RELEASE,clock.utcNow())!=1) throw new IllegalStateException("request CAS failed");
+        notifyChange(r.getUserId(),r.getRequestId(),null);
         return new CreateResult("REJECTED",null,reason);
     }
     @Transactional public CreateResult abortRequest(CreateOrderMessage m,String reason) {
@@ -104,6 +109,7 @@ public class SeckillV2OrderService {
            stocks.reserveIfAvailable(m.type(),activity,now)!=1 || orders.insert(order)!=1 ||
            reservations.insertHeld(id,m.requestId(),m.type(),activity,now)!=1 || requests.markOrderCreated(m.requestId(),id,now)!=1)
             throw new IllegalStateException("create invariant CAS failed");
+        notifyChange(user,m.requestId(),id);
         return new CreateResult("CREATED",id,null);
     }
     public static long epoch(LocalDateTime legacyTime) {return legacyTime.atZone(ZoneId.of("Asia/Shanghai")).toInstant().toEpochMilli();}

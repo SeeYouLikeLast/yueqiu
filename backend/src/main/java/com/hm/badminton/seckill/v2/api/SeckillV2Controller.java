@@ -21,7 +21,8 @@ public class SeckillV2Controller {
     @GetMapping("/activities/{type}")
     public ApiResponse<?> activities(@PathVariable int type,@RequestParam(required=false) String sport,
         @RequestParam(required=false) Long categoryId) {
-        users.require(); return ApiResponse.ok(query.activities(type,sport,categoryId));
+        // 仅返回公开活动资料；下单、订单查询和支付仍分别校验用户身份。
+        return ApiResponse.ok(query.activities(type,sport,categoryId));
     }
     @PostMapping("/{type}/{activityId}/requests")
     public ResponseEntity<ApiResponse<?>> submit(@PathVariable int type,@PathVariable long activityId,@RequestBody JsonNode body) {

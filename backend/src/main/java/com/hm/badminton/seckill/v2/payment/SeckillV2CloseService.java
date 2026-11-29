@@ -14,6 +14,10 @@ import org.springframework.transaction.support.TransactionTemplate;
 @Service
 @ConditionalOnProperty(prefix="hm.seckill-v2",name="enabled",havingValue="true")
 public class SeckillV2CloseService {
+    @org.springframework.beans.factory.annotation.Autowired(required=false)
+    private com.hm.badminton.seckill.v2.events.SeckillEventHub events;
+    private void notifyChange(long user,String request,Long order){if(events!=null)events.changed(user,request,order==null?null:order.toString());}
+
     private record Order(long id,String requestId,long userId,int type,long activityId,String status,LocalDateTime expireAt,String reason) {}
     private final JdbcTemplate jdbc;private final TransactionTemplate transaction;private final SeckillV2Clock clock;
     private final SeckillV2IdAllocator ids;private final MockPaymentService provider;private final SeckillV2PaymentService payments;
@@ -37,6 +41,7 @@ public class SeckillV2CloseService {
                 if(jdbc.update("update seckill_order_v2 set status='CLOSING',close_reason=?,close_next_retry_at=?,version=version+1,updated_at=? where id=? and status='WAIT_PAY'",
                     reason,clock.utcNow(),clock.utcNow(),orderId)!=1)throw new IllegalStateException("close preparation CAS failed");
             }
+            notifyChange(o.userId(),o.requestId(),orderId);
             return "CLOSING";
         });
         if(!"CLOSING".equals(prepared))return prepared;
@@ -70,6 +75,7 @@ public class SeckillV2CloseService {
             require(jdbc.update("update seckill_payment_v2 set status='CLOSED',updated_at=? where order_id=? and status in ('CREATING','WAITING','CLOSED')",now,orderId));
             require(jdbc.update("update seckill_order_v2 set status='CLOSED',closed_at=?,timeout_publish_state='DONE',close_next_retry_at=null,version=version+1,updated_at=? where id=? and status='CLOSING'",now,now,orderId));
             require(jdbc.update("update seckill_request_v2 set redis_action='RELEASE',redis_sync_state='PENDING',redis_next_retry_at=?,updated_at=? where request_id=? and status='ORDER_CREATED' and redis_action in ('NONE','RELEASE')",now,now,o.requestId()));
+            notifyChange(o.userId(),o.requestId(),orderId);
             return "CLOSED";
         });
         recovery.resolved("timeout-close:"+orderId);

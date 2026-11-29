@@ -7,15 +7,21 @@ import com.hm.badminton.seckill.v2.model.V2States.*;
 import com.hm.badminton.seckill.v2.mq.*;
 import com.hm.badminton.seckill.v2.redis.SeckillV2RedisGateway;
 import com.hm.badminton.seckill.v2.support.SeckillV2Clock;
+import com.hm.badminton.seckill.v2.events.SeckillEventHub;
 import java.time.*;
 import java.util.*;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 @Service
 @ConditionalOnProperty(prefix="hm.seckill-v2",name="enabled",havingValue="true")
 public class SeckillV2RecoveryService {
+    @Autowired private PlatformTransactionManager transactions;
+    @Autowired(required=false) private SeckillEventHub events;
     private final SeckillV2RedisGateway redis; private final SeckillV2AdmissionService admission;
     @org.springframework.beans.factory.annotation.Autowired
     private com.hm.badminton.config.SeckillV2Properties properties=new com.hm.badminton.config.SeckillV2Properties();
@@ -105,8 +111,16 @@ public class SeckillV2RecoveryService {
                     redis.release(receipt.message(),clock.now().toEpochMilli()):
                     redis.confirm(receipt.message(),clock.now().toEpochMilli());
                 if(!"APPLIED".equals(result) && !"ALREADY".equals(result)) throw new IllegalStateException("redis sync "+result);
-                if(requests.completeRedisSync(row.getRequestId(),row.getRedisEpoch(),token,clock.utcNow())!=1)
-                    throw new IllegalStateException("sync CAS failed");
+                // 5、Redis 成功后，用短事务记录 DONE；Redis 调用不占用数据库事务。
+                // 租约/epoch CAS 失败或事务回滚时不能通知。崩溃重试时 Lua 的 ALREADY 同样可完成提交。
+                new TransactionTemplate(transactions).executeWithoutResult(status -> {
+                    if(requests.completeRedisSync(row.getRequestId(),row.getRedisEpoch(),token,clock.utcNow())!=1)
+                        throw new IllegalStateException("sync CAS failed");
+                    // 6、提交后推送状态变化提示，前端重查即可读到 releasePending=false。
+                    // 关闭订单的通知早于 Redis 释放，不能替代此通知；断线仍由查询恢复兜底。
+                    if(events!=null) events.changed(row.getUserId(),row.getRequestId(),
+                        row.getOrderId()==null?null:row.getOrderId().toString());
+                });
             } catch(Exception e) {
                 int delay=Math.min(300,1<<Math.min(8,row.getRedisRetryCount()==null?0:row.getRedisRetryCount()));
                 requests.deferRedisSync(row.getRequestId(),token,clock.utcNow().plusSeconds(delay),

@@ -16,6 +16,34 @@ import static org.mockito.Mockito.*;
 class SeckillV2BoundaryTest {
     UserContext users=new UserContext();
     @AfterEach void cleanup(){users.clear();}
+    @Test void realWebConfigurationOnlyOpensActivityBrowsing() throws Exception {
+        var app=new org.springframework.web.context.support.AnnotationConfigWebApplicationContext();
+        app.setServletContext(new org.springframework.mock.web.MockServletContext());
+        app.register(PublicActivitiesWeb.class); app.refresh();
+        try {
+            var mvc=MockMvcBuilders.webAppContextSetup(app).build();
+            mvc.perform(get("/seckill/v2/activities/2")).andExpect(status().isOk());
+            mvc.perform(get("/seckill/v2/orders").param("type","2")).andExpect(status().isUnauthorized());
+            mvc.perform(post("/seckill/v2/2/7/requests").contentType("application/json").content("{}"))
+                .andExpect(status().isUnauthorized());
+        } finally {app.close();}
+    }
+    @org.springframework.context.annotation.Configuration
+    @org.springframework.web.servlet.config.annotation.EnableWebMvc
+    @org.springframework.context.annotation.Import(com.hm.badminton.config.WebConfig.class)
+    static class PublicActivitiesWeb {
+        @org.springframework.context.annotation.Bean UserContext users(){return new UserContext();}
+        @org.springframework.context.annotation.Bean com.hm.badminton.config.CorsProperties cors(){return new com.hm.badminton.config.CorsProperties();}
+        @org.springframework.context.annotation.Bean com.hm.badminton.interceptor.LoginInterceptor login(UserContext u){
+            return new com.hm.badminton.interceptor.LoginInterceptor(u);
+        }
+        @org.springframework.context.annotation.Bean com.hm.badminton.interceptor.RefreshTokenInterceptor refresh(UserContext u){
+            return new com.hm.badminton.interceptor.RefreshTokenInterceptor(u,null,120,10);
+        }
+        @org.springframework.context.annotation.Bean SeckillV2Controller controller(UserContext u){
+            return new SeckillV2Controller(mock(SeckillV2AdmissionService.class),mock(SeckillV2QueryService.class),u);
+        }
+    }
     @Test void mqIdsAndMoneyStayStringsAndNumericIdsAreRejected() throws Exception {
         var m=new CreateOrderMessage(java.util.UUID.randomUUID().toString(),"4000000000000000001","7",2,"1","5",null,1,"99.00","CNY",1000,31000,1,"a".repeat(64));
         var codec=new SeckillV2MessageCodec(new com.fasterxml.jackson.databind.ObjectMapper());
@@ -27,10 +55,12 @@ class SeckillV2BoundaryTest {
         assertThatThrownBy(()->codec.decode(payload.replace("\"orderId\":\"4000000000000000001\"","\"orderId\":4000000000000000001"))).isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(()->codec.decode(payload.replace("CREATE_ORDER","PAID_MAIL"))).isInstanceOf(IllegalArgumentException.class);
     }
-    @Test void everyReadEndpointRequiresIdentityAndSubmitRejectsUnexpectedFields() throws Exception {
+    @Test void activitiesArePublicWhilePrivateReadsAndSubmitRequireIdentity() throws Exception {
         var mvc=MockMvcBuilders.standaloneSetup(new SeckillV2Controller(mock(SeckillV2AdmissionService.class),mock(SeckillV2QueryService.class),users))
             .setControllerAdvice(new GlobalExceptionHandler()).build();
-        mvc.perform(get("/seckill/v2/activities/2")).andExpect(status().isUnauthorized());
+        mvc.perform(get("/seckill/v2/activities/2")).andExpect(status().isOk());
+        mvc.perform(post("/seckill/v2/2/1/requests").contentType("application/json").content("{}"))
+            .andExpect(status().isUnauthorized());
         mvc.perform(get("/seckill/v2/orders/4000000000000000001")).andExpect(status().isUnauthorized());
         mvc.perform(get("/seckill/v2/orders").param("type","2")).andExpect(status().isUnauthorized());
         mvc.perform(get("/seckill/v2/2/1/requests/"+java.util.UUID.randomUUID())).andExpect(status().isUnauthorized());

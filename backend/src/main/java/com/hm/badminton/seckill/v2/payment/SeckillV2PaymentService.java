@@ -17,6 +17,10 @@ import org.springframework.transaction.support.TransactionTemplate;
 @Service
 @ConditionalOnProperty(prefix="hm.seckill-v2",name="enabled",havingValue="true")
 public class SeckillV2PaymentService {
+    @org.springframework.beans.factory.annotation.Autowired(required=false)
+    private com.hm.badminton.seckill.v2.events.SeckillEventHub events;
+    private void notifyChange(long user,String request,Long order){if(events!=null)events.changed(user,request,order==null?null:order.toString());}
+
     public record PaymentView(String paymentId,String orderId,String merchantPaymentNo,String amount,String currency,
         String status,String providerStatus,long expireAt,Long paidAt,boolean canConfirm,String cashierMode,long serverTime) {}
     private final JdbcTemplate jdbc; private final TransactionTemplate transaction; private final SeckillV2Clock clock;
@@ -112,6 +116,7 @@ public class SeckillV2PaymentService {
             require(jdbc.update("update seckill_order_v2 set status='PAID',paid_at=?,timeout_publish_state='DONE',version=version+1,updated_at=? where id=? and status in ('WAIT_PAY','CLOSING')",fact.paidAt(),now,o.getId()));
             require(jdbc.update("update seckill_request_v2 set redis_action='CONFIRM',redis_sync_state='PENDING',redis_next_retry_at=?,updated_at=? where request_id=? and status='ORDER_CREATED' and redis_action in ('NONE','CONFIRM')",now,now,o.getRequestId()));
             mail.createPaidTask(mailId,o,fact.paidAt(),now);
+            notifyChange(o.getUserId(),o.getRequestId(),o.getId());
             return "PAID";
         });
         // 6、交易终态先提交再完成诊断，避免与 defer 的“诊断→订单”锁序反向；重放仍可修复诊断。
