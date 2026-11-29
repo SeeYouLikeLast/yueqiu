@@ -9,7 +9,7 @@ import jakarta.servlet.http.HttpServletResponse;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Component;
-import org.springframework.web.servlet.HandlerInterceptor;
+import org.springframework.web.servlet.AsyncHandlerInterceptor;
 
 import java.time.Duration;
 import java.util.Map;
@@ -22,7 +22,7 @@ import java.util.Map;
  * ThreadLocal，防止线程池复用时把上一位用户带到下一次请求。</p>
  */
 @Component
-public class RefreshTokenInterceptor implements HandlerInterceptor {
+public class RefreshTokenInterceptor implements AsyncHandlerInterceptor {
 
     private final UserContext userContext;
     private final StringRedisTemplate redisTemplate;
@@ -41,6 +41,8 @@ public class RefreshTokenInterceptor implements HandlerInterceptor {
 
     @Override
     public boolean preHandle(HttpServletRequest request, HttpServletResponse response, Object handler) {
+        // 0. 请求入口先清理旧身份，缺失/无效 Token 也不能继承线程池中残留的用户。
+        userContext.clear();
         // 1. 公开请求可以不带 Token；本拦截器只负责“能恢复就恢复”。
         String token = bearerToken(request);
         if (token == null) {
@@ -55,7 +57,7 @@ public class RefreshTokenInterceptor implements HandlerInterceptor {
         }
 
         // 3. 将轻量登录信息放入当前线程，后续 Controller/Service 无需重复查询 Redis。
-        userContext.set(new LoginUser(
+        LoginUser user = new LoginUser(
                 Long.valueOf(value(entries, "id")),
                 null,
                 null,
@@ -63,9 +65,11 @@ public class RefreshTokenInterceptor implements HandlerInterceptor {
                 null,
                 doubleValue(entries, "lng"),
                 doubleValue(entries, "lat"),
-                null));
+                null);
         // 4. 用户持续访问就续期；随机抖动避免大量 Token 在同一秒过期。
         redisTemplate.expire(key, RedisTtl.withJitter(tokenTtl, tokenTtlJitterMaxSeconds));
+        // preHandle 抛异常时不会执行本拦截器的 afterCompletion，成功续期后再设置身份。
+        userContext.set(user);
         return true;
     }
 
@@ -88,6 +92,12 @@ public class RefreshTokenInterceptor implements HandlerInterceptor {
             return null;
         }
         return Double.valueOf(value);
+    }
+
+    @Override
+    public void afterConcurrentHandlingStarted(HttpServletRequest request, HttpServletResponse response, Object handler) {
+        // SSE 开始异步处理后，原 Servlet 线程不会调用 afterCompletion，归还线程池前必须清理。
+        userContext.clear();
     }
 
     @Override

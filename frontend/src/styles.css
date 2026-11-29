@@ -3878,3 +3878,10 @@ button.danger {
     font-size: 10px;
   }
 }
+/* v2 的进度与分页独立于普通订单卡片，长订单号不撑开移动端布局。 */
+.seckill-v2-state, .seckill-v2-activities { margin: 12px 0; padding: 16px; border-radius: 16px; background: #fff; }
+.seckill-v2-state p, .seckill-v2-orders p { overflow-wrap: anywhere; font-size: 13px; }
+.seckill-v2-state button { margin-right: 8px; }
+.seckill-v2-orders .order-card > div:first-child { min-width: 0; }
+.seckill-v2-orders .order-card p, .seckill-v2-orders .order-card small { overflow-wrap: anywhere; }
+.seckill-v2-pager { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 12px 0 24px; font-size: 12px; }

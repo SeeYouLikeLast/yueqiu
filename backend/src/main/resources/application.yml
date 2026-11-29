@@ -120,6 +120,26 @@ hm:
     # 默认优先 RocketMQ 异步落库；MQ 未部署或投递失败时可降级为同步事务落库。
     mq-enabled: ${SECKILL_MQ_ENABLED:true}
     sync-fallback-enabled: ${SECKILL_SYNC_FALLBACK_ENABLED:true}
+  seckill-v2:
+    enabled: ${SECKILL_V2_ENABLED:false}
+    admission-timeout-seconds: 30
+    pay-timeout-minutes: 15
+    close-jitter-max-seconds: 30
+    dispatch-scan-millis: 1000
+    recovery-scan-millis: 5000
+    batch-size: 100
+    publish-lease-seconds: 30
+    mail-send-lease-seconds: 60
+    mail-redrive-after-seconds: 60
+    mail-max-send-attempts: 8
+    retry-max-seconds: 300
+    mock-payment-enabled: true
+    mock-payment-key-id: mock-v1
+    # 未提供环境密钥时保持空值；启用 v2 后由属性校验拒绝缺失密钥。
+    mock-payment-secret: ${MOCK_PAYMENT_SECRET:}
+    create-consumer-concurrency: 4
+    timeout-consumer-concurrency: 2
+    mail-consumer-concurrency: 2
 
 logging:
   level:

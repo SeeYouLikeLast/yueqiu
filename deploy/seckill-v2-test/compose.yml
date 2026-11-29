@@ -1,0 +1,27 @@
+name: hm-sk-v2-test-20261013
+services:
+  mysql:
+    image: docker.m.daocloud.io/library/mysql:8.4
+    environment:
+      MYSQL_ROOT_PASSWORD: isolated-v2-test-only
+      MYSQL_DATABASE: hm_seckill_v2_test
+    ports: ["127.0.0.1:23307:3306"]
+    tmpfs: ["/var/lib/mysql"]
+  redis:
+    image: docker.m.daocloud.io/library/redis:7.4
+    ports: ["127.0.0.1:26379:6379"]
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+  namesrv:
+    image: docker.m.daocloud.io/apache/rocketmq:5.3.2
+    environment:
+      JAVA_OPT_EXT: "-Xms128m -Xmx128m -Xmn64m"
+    ports: ["127.0.0.1:29876:9876"]
+    command: ["sh", "mqnamesrv"]
+  broker:
+    image: docker.m.daocloud.io/apache/rocketmq:5.3.2
+    environment:
+      JAVA_OPT_EXT: "-Xms256m -Xmx256m -Xmn128m"
+    depends_on: [namesrv]
+    ports: ["127.0.0.1:20909:20909", "127.0.0.1:20911:20911", "127.0.0.1:20912:20912"]
+    volumes: ["./broker.conf:/home/rocketmq/conf/v2-test.conf:ro"]
+    command: ["sh", "mqbroker", "-c", "/home/rocketmq/conf/v2-test.conf"]

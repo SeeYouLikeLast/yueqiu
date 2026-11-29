@@ -45,8 +45,12 @@ public class WebConfig implements WebMvcConfigurer {
                         "/payments/**",
                         "/follows/**",
                         "/seckill/*/*",
+                        "/seckill/v2/**",
+                        "/mock-payments/**",
                         "/social/profile/me",
                         "/social/activities/*/join")
+                // 只开放活动列表路径，不能放行整个 V2 前缀。
+                .excludePathPatterns("/seckill/v2/activities/*")
                 .order(1);
     }
 

@@ -13,6 +13,14 @@ export type PageResult<T> = {
 
 export type StreamEventHandler = (event: string, data: unknown) => void
 
+// 保留 Error/message 契约，同时让 v2 能区分登录失效、限流和结果未知的传输失败。
+export class ApiError extends Error {
+  constructor(message: string, public readonly status: number, public readonly code?: number) {
+    super(message)
+    this.name = 'ApiError'
+  }
+}
+
 // 业务代码只传后端资源路径；统一在这里加上网关前缀 /api。
 const API_BASE = '/api'
 
@@ -49,11 +57,11 @@ export async function api<T>(url: string, options: RequestInit = {}): Promise<T>
   } catch {
     // Nginx 上游不可用时可能返回 HTML。页面只展示可操作的中文提示，
     // 不能把完整网关错误页和服务器版本暴露给用户。
-    throw new Error(formatResponseError(response, raw))
+    throw new ApiError(formatResponseError(response, raw), response.status)
   }
   // 4. 后端统一返回 ApiResponse；业务 code 非 0 时转成异常，交给页面提示层处理。
-  if (body.code !== 0) {
-    throw new Error(body.message || '请求失败')
+  if (!response.ok || body.code !== 0) {
+    throw new ApiError(body.message || '请求失败', response.status, body.code)
   }
   return body.data
 }
@@ -79,7 +87,7 @@ export async function streamApi(
 
   const response = await fetch(`${API_BASE}${url}`, { ...options, headers })
   if (!response.ok) {
-    throw new Error(await responseError(response))
+    throw new ApiError(await responseError(response), response.status)
   }
   if (!response.body) {
     throw new Error('当前浏览器不支持流式响应')
