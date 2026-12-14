@@ -1,6 +1,6 @@
 # 开发计划与当前进度
 
-> 基线 Commit：`f9e557d`（集成分支 `feature/agent-rag-recommend-p3-graph`）
+> 基线 Commit：`c62e66d`（集成分支 `feature/agent-rag-recommend-p3-graph`）
 > 更新于 2026-12-14
 
 ## 一、原始需求（不变量）
