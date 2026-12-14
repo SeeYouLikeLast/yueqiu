@@ -20,6 +20,10 @@ docs/*
 !docs/README.md
 !docs/技术文档/
 !docs/技术文档/**
+# AI 协作层文档必须入库：Worktree 只检出版本库内容，未跟踪文件不会出现在
+# 其他会话的工作目录里，规范与任务契约留在本地等于对并行会话不存在。
+!docs/ai-dev/
+!docs/ai-dev/**
 
 # Local environment files may contain passwords, API keys and mail authorization codes.
 .env
