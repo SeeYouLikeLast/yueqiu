@@ -3104,6 +3104,163 @@ p {
   font-weight: 900;
 }
 
+/* 正文里的来源徽标。只有本轮真的带 citations 时才由 renderAgentContent 插入，
+   所以无出处的历史回答不会多出任何按钮。 */
+.agent-citation-ref-chip {
+  display: inline;
+  min-height: 0;
+  margin: 0 1px;
+  padding: 0 3px;
+  border: 0;
+  border-radius: 4px;
+  color: #15845f;
+  background: #e8f6ef;
+  font-size: 11px;
+  line-height: 1.5;
+  font-weight: 800;
+  vertical-align: baseline;
+  cursor: pointer;
+}
+
+.agent-citation-ref-chip:active {
+  background: #d3ece0;
+}
+
+/* 出处区块：默认折叠成一行「依据 N 份资料」，展开后逐条列出。
+   width:100% 配合 max-width:92% 与答案气泡对齐；内部全部允许任意换行，
+   保证 ≤420px 窄屏不会横向溢出。 */
+.agent-citation-block {
+  width: 100%;
+  max-width: 92%;
+  border: 1px solid #dfe8dc;
+  border-radius: 8px;
+  background: #f9fcfa;
+}
+
+.agent-citation-summary {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 38px;
+  padding: 0 10px;
+  color: #15845f;
+  font-size: 13px;
+  font-weight: 800;
+  cursor: pointer;
+  list-style: none;
+}
+
+/* 去掉原生三角，改用随展开状态旋转的箭头。 */
+.agent-citation-summary::-webkit-details-marker {
+  display: none;
+}
+
+.agent-citation-summary::marker {
+  content: '';
+}
+
+.agent-citation-hint {
+  margin-left: auto;
+  color: #8a958e;
+  font-size: 12px;
+  font-weight: 400;
+}
+
+.agent-citation-block[open] .agent-citation-hint {
+  display: none;
+}
+
+.agent-citation-chevron {
+  flex: 0 0 auto;
+  color: #8a958e;
+  transition: transform 0.18s ease;
+}
+
+.agent-citation-block[open] .agent-citation-chevron {
+  transform: rotate(180deg);
+}
+
+.agent-citation-list {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 0 10px 10px;
+  list-style: none;
+}
+
+.agent-citation-item {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+  padding: 8px 10px;
+  border: 1px solid #e4ece4;
+  border-radius: 8px;
+  background: #ffffff;
+  overflow-wrap: anywhere;
+  transition: border-color 0.2s ease, background 0.2s ease, box-shadow 0.2s ease;
+}
+
+/* 从正文编号跳转过来时的短暂高亮，2.4s 后由脚本移除。 */
+.agent-citation-item.is-active {
+  border-color: #15845f;
+  background: #f2fbf6;
+  box-shadow: 0 0 0 2px rgba(21, 132, 95, 0.14);
+}
+
+.agent-citation-head {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+}
+
+.agent-citation-ref {
+  flex: 0 0 auto;
+  padding: 0 5px;
+  border-radius: 4px;
+  color: #15845f;
+  background: #e8f6ef;
+  font-size: 11px;
+  line-height: 18px;
+  font-weight: 800;
+}
+
+.agent-citation-head strong {
+  min-width: 0;
+  color: #10251d;
+  font-size: 13px;
+  font-weight: 800;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.agent-citation-path {
+  margin: 0;
+  color: #667168;
+  font-size: 12px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+/* 摘录只留 3 行，原文完整内容仍然留在 title 提示以外的区块之外，不占满屏幕。 */
+.agent-citation-excerpt {
+  display: -webkit-box;
+  margin: 0;
+  overflow: hidden;
+  color: #4b5850;
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+}
+
+.agent-citation-meta {
+  color: #8a958e;
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+
 .agent-attached-deal {
   min-height: 66px;
   display: grid;
