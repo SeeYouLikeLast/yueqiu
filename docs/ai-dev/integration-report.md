@@ -43,8 +43,23 @@
 
 | 任务 | 分支 | 状态 | Commit | 审查结论 |
 |---|---|---|---|---|
-| TASK-001 Java 检索实现 | `feat/agent-rag-retriever` | 未开始 | — | — |
-| TASK-002 前端引用渲染 | `feat/frontend-rag-citations` | 未开始 | — | — |
+| TASK-001 Java 检索实现 | `feat/agent-rag-retriever` | 进行中（未提交） | — | — |
+| TASK-002 前端引用渲染 | `feat/frontend-rag-citations` | ✅ 已集成 | `78276ce` + `44ae247` → merge `c610460` | 通过（见下） |
+
+### TASK-002 审查记录
+
+| 检查项 | 结论 |
+|---|---|
+| 改动范围 | 仅 `App.vue` + `styles.css` + 自己的任务文档，未碰 `api/**`、`package.json`、后端 |
+| 冻结契约 | `AgentKnowledgeCitation` 字段逐字一致，未改名未加字段 |
+| 注入安全 | `escapeHtml` 全量转义后才恢复粗体/列表；`[ref-00x]` 必须在本轮 citations 集合内才转徽标，正则约束编号形态 |
+| 无出处等价性 | `refIds` 为空时 `linkAgentCitationRefs` 直接返回原串 → 正文 HTML 与改造前逐字节一致；出处块是气泡外兄弟节点且 `v-if` 长度判断，存量对话 DOM 不变 |
+| 删除行审计 | 5 行均为必要签名/结构演进（加 citations 参数、合并 v-if 容器），无削弱既有逻辑 |
+| 构建 | 独立复跑 `npm run build` 通过，产物 hash（`index-Ds_R5k78.js`）与交付记录一致 → 测试真实执行 |
+| 合并后回归 | 后端 `mvn test -Dtest='*Agent*'` **52 通过 BUILD SUCCESS**；前端 build 通过 |
+
+**遗留**：功能此刻用户还看不到 —— 前端已能渲染，但后端 `citations` 始终为空（TASK-001 未完成）。
+属于预期内的半成品状态，不是缺陷。
 
 ## 四、代码审查清单（每任务合并前逐项过）
 
@@ -59,7 +74,9 @@
 
 ## 五、合并记录
 
-（待填）
+| 时间 | 分支 | 方式 | 合并提交 | 冲突 | 合并后验证 |
+|---|---|---|---|---|---|
+| 2026-12-14 21:15 | `feat/frontend-rag-citations` | `--no-ff`（集成分支已在其后加过提交，非直线） | `c610460` | 无 | 后端 52 通过 + 前端 build 通过 |
 
 ## 六、遗留风险
 
