@@ -53,6 +53,29 @@ class AgentIntentRouterTest {
         assertThat(router.route("附近有没有停车方便的场馆", null)).isEqualTo(AgentRouteIntent.RECOMMEND);
     }
 
+    /**
+     * TASK-001 端到端验收实测被误判进推荐路径的 6 条资料型问题。
+     * 它们都有明确答案在语料里，且不含任何强推荐动作词，必须进知识检索。
+     */
+    @Test
+    void domainFaultAndRuleQuestionsGoToKnowledgeQa() {
+        assertThat(router.route("球鞋开胶了怎么处理", null)).isEqualTo(AgentRouteIntent.RAG_QA);
+        assertThat(router.route("拍框断了算谁的", null)).isEqualTo(AgentRouteIntent.RAG_QA);
+        assertThat(router.route("私教几个人开课", null)).isEqualTo(AgentRouteIntent.RAG_QA);
+        assertThat(router.route("足球打多少气压", null)).isEqualTo(AgentRouteIntent.RAG_QA);
+        assertThat(router.route("篮球和足球的球能混用吗", null)).isEqualTo(AgentRouteIntent.RAG_QA);
+        assertThat(router.route("这个拍子适合什么水平的人", null)).isEqualTo(AgentRouteIntent.RAG_QA);
+    }
+
+    /** 补词后的守卫：资料词出现在「要候选」的句子里时，强推荐词仍然优先。 */
+    @Test
+    void recommendIntentSurvivesExpandedKnowledgeWords() {
+        assertThat(router.route("附近哪里能维修球拍", null)).isEqualTo(AgentRouteIntent.RECOMMEND);
+        assertThat(router.route("推荐一个适合什么水平都能打的场地", null)).isEqualTo(AgentRouteIntent.RECOMMEND);
+        assertThat(router.route("找个私教课便宜点的场地", null)).isEqualTo(AgentRouteIntent.RECOMMEND);
+        assertThat(router.route("帮我找今晚气压正常的足球场", null)).isEqualTo(AgentRouteIntent.RECOMMEND);
+    }
+
     @Test
     void focusReferenceIsDetectedForFollowUpQuestions() {
         assertThat(router.isFocusReference("这个场地几点关门")).isTrue();

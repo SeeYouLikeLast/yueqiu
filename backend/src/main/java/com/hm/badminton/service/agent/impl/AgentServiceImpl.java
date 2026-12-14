@@ -684,7 +684,7 @@ public class AgentServiceImpl implements IAgentService, AgentGraphNodeHandler {
                 .map(AgentCard::getCardId)
                 .filter(cardId -> cardId != null && !cardId.isBlank())
                 .toList());
-        updateFocusEntity(requirement, decision.cards());
+        updateFocusEntity(requirement, decision.cards(), citations);
 
         // 外部模型和业务工具已经全部执行完毕，这里只开启一个短事务保存最终回答。
         // 避免在等待高德/大模型期间长期占用数据库连接和事务锁。
@@ -1060,10 +1060,16 @@ public class AgentServiceImpl implements IAgentService, AgentGraphNodeHandler {
     }
 
     /**
-     * 写入跨轮锚点：优先场所，其次场馆团购，再次装备，最后约球。
-     * 没有新卡片时保留上一轮锚点，保证「这个场地几点关门」这种追问不断链。
+     * 写入跨轮锚点：优先场所，其次场馆团购，再次装备，最后约球；检索问答轮没有卡片时
+     * 用首条引用兜底。没有新锚点时保留上一轮锚点，保证「这个场地几点关门」这种追问不断链。
+     *
+     * <p>为什么需要引用兜底：rag_qa 轮只有 citations 没有卡片，若这里只认卡片，
+     * 「EQ-0003 质保多久」之后追问「这个保修范围包括什么」就丢失了锚点，
+     * 实测会漂到同构的网球拍条款（EQ-0013）。</p>
      */
-    private void updateFocusEntity(AgentRequirement requirement, List<AgentCard> selected) {
+    private void updateFocusEntity(AgentRequirement requirement,
+                                   List<AgentCard> selected,
+                                   List<AgentKnowledgeCitation> citations) {
         AgentCard anchor = selected.stream()
                 .filter(card -> AgentConstants.CARD_PLACE.equals(card.getType()))
                 .findFirst()
@@ -1079,6 +1085,7 @@ public class AgentServiceImpl implements IAgentService, AgentGraphNodeHandler {
                         .findFirst())
                 .orElse(null);
         if (anchor == null) {
+            applyCitationFocus(requirement, citations);
             return;
         }
         String type = focusEntityType(anchor);
@@ -1089,6 +1096,34 @@ public class AgentServiceImpl implements IAgentService, AgentGraphNodeHandler {
         requirement.setFocusEntityType(type);
         requirement.setFocusEntityId(id);
         requirement.setFocusEntityLabel(anchor.getTitle());
+    }
+
+    /**
+     * 用检索引用兜底锚点。
+     *
+     * <p>只取首条：引用是按精排相关度排的，首条就是这一轮回答的主体条款。
+     * 通用文档（GLOBAL / AF-xx 价格矩阵）跨实体共有，拿它当锚点没有区分度，
+     * 反而会让下一轮把所有商品条款都过滤掉，所以跳过。</p>
+     */
+    private void applyCitationFocus(AgentRequirement requirement, List<AgentKnowledgeCitation> citations) {
+        if (citations == null || citations.isEmpty()) {
+            return;
+        }
+        for (AgentKnowledgeCitation citation : citations) {
+            if (citation == null || citation.getEntityId() == null || citation.getEntityId().isBlank()) {
+                continue;
+            }
+            String entityId = citation.getEntityId().trim();
+            String entityType = citation.getEntityType();
+            // 通用文档没有单一实体，不能当跨轮锚点。
+            if ("global".equalsIgnoreCase(entityType) || "GLOBAL".equalsIgnoreCase(entityId)) {
+                continue;
+            }
+            requirement.setFocusEntityType(entityType);
+            requirement.setFocusEntityId(entityId);
+            requirement.setFocusEntityLabel(citation.getDocTitle());
+            return;
+        }
     }
 
     private String focusEntityType(AgentCard card) {
