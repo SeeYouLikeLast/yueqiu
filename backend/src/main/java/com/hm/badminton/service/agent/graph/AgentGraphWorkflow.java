@@ -21,13 +21,16 @@ import java.util.concurrent.Executor;
 
 import static com.alibaba.cloud.ai.graph.StateGraph.END;
 import static com.alibaba.cloud.ai.graph.StateGraph.START;
+import static com.alibaba.cloud.ai.graph.action.AsyncEdgeAction.edge_async;
 import static com.alibaba.cloud.ai.graph.action.AsyncNodeActionWithConfig.node_async;
 
 /**
  * StateGraph definition for one assistant turn.
  *
- * <p>The three independent business branches execute in parallel. The place branch also
- * queries venue products after it obtains real AMap places, preserving that dependency.</p>
+ * <p>一轮对话先做四路分流（闲聊 / 知识问答 / 人工 / 推荐）：闲聊、人工、问答都是短链路，
+ * 只有推荐路径继续走「场所 → 按场所扇出约球 → 装备 → 合并 → 打分 → 选择」。约球分支
+ * 依赖场所结果，因此它与场所串行、与装备并行。四条路径最终都汇入 persistAnswer，
+ * 保证「落库 + 响应」只有一处实现。</p>
  */
 @Component
 public class AgentGraphWorkflow {
@@ -37,10 +40,16 @@ public class AgentGraphWorkflow {
 
     private static final String BEGIN_TURN = "beginTurn";
     private static final String UNDERSTAND = "understandRequirement";
+    private static final String ROUTE = "routeIntent";
+    private static final String CHITCHAT = "chitchatAnswer";
+    private static final String RAG_RETRIEVE = "retrieveKnowledge";
+    private static final String RAG_ANSWER = "answerKnowledge";
+    private static final String HUMAN = "humanHandoff";
     private static final String DISPATCH = "dispatchTools";
     private static final String QUERY_PLACE = "queryPlacesAndProducts";
     private static final String QUERY_ACTIVITY = "queryActivities";
     private static final String QUERY_EQUIPMENT = "queryEquipment";
+    private static final String JOIN = "joinToolBranches";
     private static final String MERGE = "mergeCandidates";
     private static final String RAG = "enrichKnowledge";
     private static final String SCORE = "scoreCandidates";
@@ -94,23 +103,54 @@ public class AgentGraphWorkflow {
                         handler(config).understandRequirement(run(config));
                         return Map.of(AgentGraphState.REQUIREMENT_READY, true);
                     }))
-                    // 3. 根据意图通知前端接下来要查询哪些业务分支。
+                    // 3. 四路分流。路由结果是状态键，条件边只按它选目标，不再让模型决定链路。
+                    .addNode(ROUTE, node_async((state, config) -> {
+                        AgentRouteIntent intent = handler(config).routeIntent(run(config));
+                        return Map.of(AgentGraphState.INTENT, intent.code());
+                    }))
+                    // 4a. 闲聊：固定话术，不查库、不调模型。
+                    .addNode(CHITCHAT, node_async((state, config) -> {
+                        handler(config).answerChitchat(run(config));
+                        return Map.of();
+                    }))
+                    // 4b. 知识问答：先检索证据，再由证据门禁决定能不能回答。
+                    .addNode(RAG_RETRIEVE, node_async((state, config) -> {
+                        handler(config).retrieveKnowledge(run(config));
+                        return Map.of(AgentGraphState.RAG_HIT_COUNT,
+                                run(config).getAttributes().getOrDefault(AgentGraphState.RAG_HIT_COUNT, 0));
+                    }))
+                    .addNode(RAG_ANSWER, node_async((state, config) -> {
+                        handler(config).answerKnowledge(run(config));
+                        return Map.of();
+                    }))
+                    // 4c. 人工：记录转人工请求后给出可达入口。
+                    .addNode(HUMAN, node_async((state, config) -> {
+                        handler(config).humanHandoff(run(config));
+                        return Map.of();
+                    }))
+                    // 4d. 推荐：先通知前端要查哪些分支。
                     .addNode(DISPATCH, node_async((state, config) -> {
                         handler(config).dispatchTools(run(config));
                         return Map.of("toolsDispatched", true);
                     }))
-                    // 4. 场所、活动、装备三个节点互不依赖，由 StateGraph 并行执行。
+                    // 5. 场所与装备互不依赖，并行执行；场所结果要参与后续团购绑定。
                     .addNode(QUERY_PLACE, node_async((state, config) -> {
                         AgentPlaceBranchResult result = handler(config).queryPlacesAndProducts(run(config));
                         return Map.of(
                                 AgentGraphState.PLACE_CARDS, result.places(),
                                 AgentGraphState.VENUE_PRODUCT_CARDS, result.venueProducts());
                     }))
-                    .addNode(QUERY_ACTIVITY, node_async((state, config) -> Map.of(
-                            AgentGraphState.ACTIVITY_CARDS, handler(config).queryActivities(run(config)))))
                     .addNode(QUERY_EQUIPMENT, node_async((state, config) -> Map.of(
                             AgentGraphState.EQUIPMENT_CARDS, handler(config).queryEquipment(run(config)))))
-                    // 5. 汇总三个分支产生的真实业务卡片，后面的模型只能从这些候选中选择。
+                    // 6. 场所与装备并行完成后在此汇聚。约球必须拿到「这个场地」，
+                    //    因此汇聚之后再串行扇出，而不是像以前那样和场所并行各查各的。
+                    .addNode(JOIN, node_async((state, config) -> Map.of()))
+                    // 7. 约球：按上游产出的场地逐个扇出，回答「这个场地有人发起约球吗」。
+                    .addNode(QUERY_ACTIVITY, node_async((state, config) -> Map.of(
+                            AgentGraphState.ACTIVITY_CARDS,
+                            handler(config).queryActivities(run(config),
+                                    cards(state, AgentGraphState.PLACE_CARDS)))))
+                    // 8. 汇总四个分支产生的真实业务卡片，后面的模型只能从这些候选中选择。
                     .addNode(MERGE, node_async((state, config) -> {
                         List<AgentCard> places = cards(state, AgentGraphState.PLACE_CARDS);
                         List<AgentCard> products = cards(state, AgentGraphState.VENUE_PRODUCT_CARDS);
@@ -120,13 +160,13 @@ public class AgentGraphWorkflow {
                         return Map.of(AgentGraphState.CANDIDATE_COUNT,
                                 places.size() + products.size() + activities.size() + equipment.size());
                     }))
-                    // 6. RAG 只补充博客、评价、装备心得等软知识，不产生价格和库存。
+                    // 8. RAG 只补充博客、评价、装备心得等软知识，不产生价格和库存。
                     .addNode(RAG, node_async((state, config) -> {
                         handler(config).enrichKnowledge(run(config));
                         return Map.of(AgentGraphState.RAG_EVIDENCE_COUNT,
                                 run(config).getAttributes().getOrDefault(AgentGraphState.RAG_EVIDENCE_COUNT, 0));
                     }))
-                    // 7. 后端评分、模型选择并生成解释，最后保存回答和结构化记忆。
+                    // 9. 后端评分、模型选择并生成解释，最后保存回答和结构化记忆。
                     .addNode(SCORE, node_async((state, config) -> {
                         handler(config).scoreCandidates(run(config));
                         return Map.of(AgentGraphState.SCORED_COUNT,
@@ -143,17 +183,31 @@ public class AgentGraphWorkflow {
                     }))
                     .addEdge(START, BEGIN_TURN)
                     .addEdge(BEGIN_TURN, UNDERSTAND)
-                    .addEdge(UNDERSTAND, DISPATCH)
+                    .addEdge(UNDERSTAND, ROUTE)
+                    .addConditionalEdges(ROUTE,
+                            edge_async(state -> state.value(AgentGraphState.INTENT)
+                                    .map(String::valueOf)
+                                    .orElse(AgentRouteIntent.RECOMMEND.code())),
+                            Map.of(
+                                    AgentRouteIntent.CHITCHAT.code(), CHITCHAT,
+                                    AgentRouteIntent.RAG_QA.code(), RAG_RETRIEVE,
+                                    AgentRouteIntent.HUMAN.code(), HUMAN,
+                                    AgentRouteIntent.RECOMMEND.code(), DISPATCH))
+                    .addEdge(RAG_RETRIEVE, RAG_ANSWER)
                     .addEdge(DISPATCH, QUERY_PLACE)
-                    .addEdge(DISPATCH, QUERY_ACTIVITY)
                     .addEdge(DISPATCH, QUERY_EQUIPMENT)
-                    .addEdge(QUERY_PLACE, MERGE)
+                    .addEdge(QUERY_PLACE, JOIN)
+                    .addEdge(QUERY_EQUIPMENT, JOIN)
+                    .addEdge(JOIN, QUERY_ACTIVITY)
                     .addEdge(QUERY_ACTIVITY, MERGE)
-                    .addEdge(QUERY_EQUIPMENT, MERGE)
                     .addEdge(MERGE, RAG)
                     .addEdge(RAG, SCORE)
                     .addEdge(SCORE, SELECT)
+                    // 四条路径统一收口，落库与响应只有一处。
                     .addEdge(SELECT, PERSIST)
+                    .addEdge(CHITCHAT, PERSIST)
+                    .addEdge(RAG_ANSWER, PERSIST)
+                    .addEdge(HUMAN, PERSIST)
                     .addEdge(PERSIST, END);
             // 会话记忆保存在 MySQL/Redis，不注册 Graph 内存检查点，避免单例服务长期积累请求状态。
             return stateGraph.compile(CompileConfig.builder().releaseThread(true).build());

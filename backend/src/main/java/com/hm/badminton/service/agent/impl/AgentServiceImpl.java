@@ -11,10 +11,13 @@ import com.hm.badminton.dto.agent.AgentCard;
 import com.hm.badminton.dto.agent.AgentChatRequest;
 import com.hm.badminton.dto.agent.AgentChatResponse;
 import com.hm.badminton.dto.agent.AgentConversationView;
+import com.hm.badminton.dto.agent.AgentKnowledgeCitation;
+import com.hm.badminton.dto.agent.AgentKnowledgeHit;
 import com.hm.badminton.dto.agent.AgentMessageView;
 import com.hm.badminton.dto.agent.AgentModelDecision;
 import com.hm.badminton.dto.agent.AgentRequirement;
 import com.hm.badminton.dto.agent.AgentTurnContext;
+import com.hm.badminton.service.agent.IAgentKnowledgeRetriever;
 import com.hm.badminton.service.agent.IAgentRagService;
 import com.hm.badminton.service.agent.IAgentService;
 import com.hm.badminton.service.agent.IAgentPersistenceService;
@@ -25,6 +28,7 @@ import com.hm.badminton.service.agent.graph.AgentGraphRunContext;
 import com.hm.badminton.service.agent.graph.AgentGraphState;
 import com.hm.badminton.service.agent.graph.AgentGraphWorkflow;
 import com.hm.badminton.service.agent.graph.AgentPlaceBranchResult;
+import com.hm.badminton.service.agent.graph.AgentRouteIntent;
 import com.hm.badminton.service.agent.tools.ActivityAgentTool;
 import com.hm.badminton.service.agent.tools.BookingRuleAgentTool;
 import com.hm.badminton.service.agent.tools.EquipmentAgentTool;
@@ -73,6 +77,10 @@ public class AgentServiceImpl implements IAgentService, AgentGraphNodeHandler {
 
     private static final Logger log = LoggerFactory.getLogger(AgentServiceImpl.class);
     private static final int MIN_PLACE_RECOMMENDATIONS = 2;
+    /** 约球扇出的场地上限：场地卡片只展示 2 个，多留 1 个余量给搜索结果。 */
+    private static final int MAX_ACTIVITY_PLACES = 3;
+    /** 全轮约球卡片上限，避免按场地扇出后候选爆炸。 */
+    private static final int MAX_ACTIVITY_CARDS = 3;
     private static final LocalTime DEMO_ACTIVITY_START_TIME = LocalTime.of(19, 0);
     private static final ZoneId BUSINESS_ZONE = ZoneId.of("Asia/Shanghai");
     private static final String RUN_TURN = "turn";
@@ -108,6 +116,15 @@ public class AgentServiceImpl implements IAgentService, AgentGraphNodeHandler {
             "knowledgeSources",
             "knowledgeScore"
     );
+    /** 知识问答的系统提示词：只用检索到的证据，逐句标引用编号。 */
+    private static final String KNOWLEDGE_SYSTEM_PROMPT = """
+            你是「约个球」的资料问答助手，只能依据 citations 里的证据作答。
+            1. 每条结论后面必须标注来源编号，格式如 [ref-001]；编号只能来自 citations，禁止虚构。
+            2. citations 里没有写的信息，直接说「资料里没有写明」，不要用常识补全。
+            3. 价格、可售时段、剩余名额这类实时信息只提示用户查看卡片，不要给出具体数字。
+            4. 用中文回答，分点简洁，不要输出 JSON 或 Markdown 代码块。
+            """;
+
     private static final String SYSTEM_PROMPT = """
             你是“约个球”平台的候选选择器，不负责创造业务事实。
             你只能从 cards 中选择 1 到 4 个 cardId，禁止返回不存在的 cardId。
@@ -118,6 +135,8 @@ public class AgentServiceImpl implements IAgentService, AgentGraphNodeHandler {
             理由只能使用该卡片中已有的时间、价格、距离、水平、场景、优缺点等事实，不能补充未提供的信息。
             如果卡片 budgetExpanded=true，必须明确说明原预算、需要增加的金额和商品现价，不能声称商品符合原预算。
             ragEvidence 是博客、场馆评价或装备心得的可追溯软知识；可以引用其标题和摘录，但不能把主观体验写成库存、价格或可售时段事实。
+            约球卡片的 placeBinding=exact 表示这场局就在对应场地，可以说明「这个场所有人发起约球，可以一起参加」；
+            placeBinding=city 只表示同城还有约球局，禁止说成在同一场地。
             只返回一个 JSON 对象，不要使用 Markdown，不要输出 JSON 以外的内容：
             {"selectedCardIds":["cardId"],"recommendationReasons":{"cardId":"该卡片的具体推荐理由"},"explanation":"本次选择的总体依据"}
             explanation 只概括总体选择依据；页面上的逐项理由来自 recommendationReasons。
@@ -138,6 +157,9 @@ public class AgentServiceImpl implements IAgentService, AgentGraphNodeHandler {
     private final IAgentRagService ragService;
     private final AgentRecommendationScorer recommendationScorer;
     private final AgentGraphWorkflow agentGraphWorkflow;
+    private final AgentIntentRouter intentRouter;
+    /** 知识检索器是可替换接缝：Milvus/PG 侧实现就绪后自动生效，缺失时走降级。 */
+    private final ObjectProvider<IAgentKnowledgeRetriever> knowledgeRetrieverProvider;
 
     public AgentServiceImpl(AgentProperties agentProperties,
                             ObjectProvider<ChatClient.Builder> chatClientBuilderProvider,
@@ -153,7 +175,9 @@ public class AgentServiceImpl implements IAgentService, AgentGraphNodeHandler {
                             IAgentRequirementService requirementService,
                             IAgentRagService ragService,
                             AgentRecommendationScorer recommendationScorer,
-                            AgentGraphWorkflow agentGraphWorkflow) {
+                            AgentGraphWorkflow agentGraphWorkflow,
+                            AgentIntentRouter intentRouter,
+                            ObjectProvider<IAgentKnowledgeRetriever> knowledgeRetrieverProvider) {
         this.agentProperties = agentProperties;
         this.chatClientBuilderProvider = chatClientBuilderProvider;
         this.placeTool = placeTool;
@@ -169,6 +193,8 @@ public class AgentServiceImpl implements IAgentService, AgentGraphNodeHandler {
         this.ragService = ragService;
         this.recommendationScorer = recommendationScorer;
         this.agentGraphWorkflow = agentGraphWorkflow;
+        this.intentRouter = intentRouter;
+        this.knowledgeRetrieverProvider = knowledgeRetrieverProvider;
     }
 
     @Override
@@ -258,7 +284,125 @@ public class AgentServiceImpl implements IAgentService, AgentGraphNodeHandler {
     }
 
     /**
-     * 工具分发提示节点。
+     * 分流节点：闲聊 / 知识问答 / 人工 / 推荐。
+     *
+     * <p>路由是确定性规则，模型不参与链路选择。只有用户用「这个场地」「那家店」指代
+     * 上一轮实体时，才把持久化的 focus 锚点带进本轮，供检索按实体过滤。</p>
+     */
+    @Override
+    public AgentRouteIntent routeIntent(AgentGraphRunContext run) {
+        AgentRequirement requirement = run.require(RUN_REQUIREMENT, AgentRequirement.class);
+        String message = run.getRequest().getMessage();
+        AgentRouteIntent intent = intentRouter.route(message, requirement);
+        // 一键回退：关掉 AI_KNOWLEDGE_RAG_ENABLED 时，资料型问题回到改造前的推荐链路，
+        // 保证任何阶段出问题都能用一行配置退回旧行为。
+        if (intent == AgentRouteIntent.RAG_QA && !agentProperties.isKnowledgeRagEnabled()) {
+            intent = AgentRouteIntent.RECOMMEND;
+        }
+        if (intentRouter.isFocusReference(message) && notBlank(requirement.getFocusEntityId())) {
+            run.put(AgentGraphState.FOCUS_ENTITY_TYPE, requirement.getFocusEntityType());
+            run.put(AgentGraphState.FOCUS_ENTITY_ID, requirement.getFocusEntityId());
+            run.put(AgentGraphState.FOCUS_ENTITY_LABEL, requirement.getFocusEntityLabel());
+        }
+        run.put(AgentGraphState.INTENT, intent);
+        log.info("agent.route requestId={} intent={} focus={}:{}",
+                run.getRequestId(), intent.code(),
+                requirement.getFocusEntityType(), requirement.getFocusEntityId());
+        return intent;
+    }
+
+    /** 闲聊路径：固定话术，不查库、不调模型，避免闲聊触发一轮无意义的业务查询。 */
+    @Override
+    public void answerChitchat(AgentGraphRunContext run) {
+        completeWithoutCards(run, intentRouter.chitchatReply(run.getRequest().getMessage()));
+    }
+
+    /**
+     * 人工路径。
+     *
+     * <p>没有工单表之前不做假承诺：写一条可追踪的日志（请求号、会话、用户、原话），
+     * 回答里只给真实可达的人工入口。</p>
+     */
+    @Override
+    public void humanHandoff(AgentGraphRunContext run) {
+        AgentTurnContext turn = run.require(RUN_TURN, AgentTurnContext.class);
+        Long userId = run.getLoginUser() == null ? null : run.getLoginUser().getId();
+        log.info("agent.handoff requestId={} conversationId={} userId={} message={}",
+                run.getRequestId(), turn.conversationId(), userId, run.getRequest().getMessage());
+        run.emit(AgentGraphProgress.stage("转人工", "正在为你转接人工客服"));
+        completeWithoutCards(run, "我已记录你的问题并转交人工客服（服务时间 9:00-21:00），"
+                + "也可以在「我的 - 联系客服」里继续跟进。");
+    }
+
+    /**
+     * 知识问答的检索节点。
+     *
+     * <p>检索器缺失、被开关关闭、超时或抛异常时都只降级为「无证据」，
+     * 让下游的证据门禁接管，绝不让整轮对话 500。</p>
+     */
+    @Override
+    public void retrieveKnowledge(AgentGraphRunContext run) {
+        AgentRequirement requirement = run.require(RUN_REQUIREMENT, AgentRequirement.class);
+        // 只有用户明确指代（「这个场地」「那家店」）时才按实体过滤检索；
+        // 否则跨实体检索，避免把上一轮场馆的锚点套到「球拍拉多少磅」这种新问题上。
+        boolean focusReference = intentRouter.isFocusReference(run.getRequest().getMessage());
+        String query = knowledgeQuery(run.getRequest().getMessage(), focusReference ? requirement : null);
+        run.put(AgentGraphState.RAG_QUERY, query);
+        run.emit(AgentGraphProgress.stage("查阅资料", "正在核对场馆、商品与预约规则资料"));
+
+        IAgentKnowledgeRetriever retriever = knowledgeRetriever();
+        if (!agentProperties.isKnowledgeRagEnabled() || retriever == null) {
+            degradeKnowledge(run, retriever == null ? "retriever-missing" : "disabled");
+            return;
+        }
+        String entityType = focusReference ? stringAttribute(run, AgentGraphState.FOCUS_ENTITY_TYPE) : "";
+        String entityId = focusReference ? stringAttribute(run, AgentGraphState.FOCUS_ENTITY_ID) : "";
+        try {
+            List<AgentKnowledgeHit> hits = callWithTimeout(run.getRequestId(), "knowledge-retrieve",
+                    () -> retriever.retrieve(query, entityType.isBlank() ? null : entityType,
+                            entityId.isBlank() ? null : entityId, knowledgeTopK()));
+            List<AgentKnowledgeCitation> citations = citations(hits);
+            run.put(AgentGraphState.CITATIONS, citations);
+            run.put(AgentGraphState.RAG_HIT_COUNT, citations.size());
+            if (!citations.isEmpty()) {
+                run.emit(new AgentGraphProgress("citations", citations));
+            }
+        } catch (RuntimeException ex) {
+            degradeKnowledge(run, "retrieve-failed");
+        }
+    }
+
+    /**
+     * 知识问答的作答节点。
+     *
+     * <p>证据门禁：没有任何可追溯引用时不允许模型自由发挥。预约规则这类有确定性数据源
+     * 的问题直接用平台规则原文回答，其余问题如实说明没查到并给出下一步。</p>
+     */
+    @Override
+    public void answerKnowledge(AgentGraphRunContext run) {
+        AgentRequirement requirement = run.require(RUN_REQUIREMENT, AgentRequirement.class);
+        List<AgentKnowledgeCitation> citations = citationsOf(run);
+        if (citations.isEmpty()) {
+            String answer = hasIntent(requirement, "BOOKING_RULES")
+                    ? bookingRuleTool.queryPlatformBookingRules()
+                    : knowledgeMissAnswer(requirement,
+                            intentRouter.isFocusReference(run.getRequest().getMessage()));
+            completeWithoutCards(run, answer);
+            return;
+        }
+        run.emit(AgentGraphProgress.stage("整理答案", "正在依据查到的资料整理回答"));
+        ChatClient.Builder builder = safeChatClientBuilder();
+        String answer = builder == null
+                ? localKnowledgeAnswer(citations)
+                : modelKnowledgeAnswer(run, builder, citations);
+        run.put(RUN_DECISION, new AgentDecisionResult(answer, List.of()));
+        run.put(RUN_MODEL_ENABLED, builder != null);
+        run.put(AgentGraphState.SELECTED_COUNT, 0);
+        run.put(AgentGraphState.CITATIONS, citations);
+        run.put(AgentGraphState.RAG_EVIDENCE_COUNT, citations.size());
+    }
+
+    /** 工具分发提示节点。
      *
      * <p>这里不执行查询，只根据意图向 SSE 推送“正在查询场所/约球/装备”，
      * 让前端可以及时展示进度。</p>
@@ -315,9 +459,16 @@ public class AgentServiceImpl implements IAgentService, AgentGraphNodeHandler {
         return new AgentPlaceBranchResult(places, products);
     }
 
-    /** 约球分支：按照球类、城市、水平和时段查询可加入活动，并排除当前用户自己的活动。 */
+    /**
+     * 约球分支：按「场地」逐个扇出，回答「这个场地有人发起约球吗」。
+     *
+     * <p>场所卡片用的是高德 POI id，活动创建时会把同一个 id 写进 place_id，
+     * 因此按 placeId 精确匹配，而不是按场馆名做模糊匹配（同名场馆会错配）。
+     * 场地级一条都没有时才退回同城同球类，保持原有能力，并用 placeBinding=city
+     * 标注「不是这块场地」，避免答案把同城活动说成就在眼前这个馆。</p>
+     */
     @Override
-    public List<AgentCard> queryActivities(AgentGraphRunContext run) {
+    public List<AgentCard> queryActivities(AgentGraphRunContext run, List<AgentCard> places) {
         if (clarification(run) != null) {
             return List.of();
         }
@@ -328,15 +479,43 @@ public class AgentServiceImpl implements IAgentService, AgentGraphNodeHandler {
         Long userId = run.getLoginUser() == null ? null : run.getLoginUser().getId();
         List<AgentCard> result = new ArrayList<>();
         for (String sportCode : querySports(context)) {
-            result.addAll(safeTool(run.getRequestId(), "activities:" + sportCode,
+            List<AgentCard> sportPlaces = places.stream()
+                    .filter(place -> matchesSport(place, sportCode))
+                    .limit(MAX_ACTIVITY_PLACES)
+                    .toList();
+            List<AgentCard> bound = new ArrayList<>();
+            for (AgentCard place : sportPlaces) {
+                String placeId = placeIdOf(place);
+                if (placeId.isBlank()) {
+                    continue;
+                }
+                List<AgentCard> cards = safeTool(run.getRequestId(),
+                        "activities:" + sportCode + ":" + abbreviate(placeId),
+                        () -> activityTool.searchJoinableActivitiesAtPlace(sportCode, context.city(),
+                                context.requirement().getLevel(),
+                                context.requirement().getTargetDate(),
+                                context.requirement().getStartTime(),
+                                context.requirement().getEndTime(),
+                                userId, placeId).stream().limit(1).toList());
+                cards.forEach(card -> card.getMeta().put("placeTitle", place.getTitle()));
+                bound.addAll(cards);
+            }
+            if (!bound.isEmpty()) {
+                run.emit(AgentGraphProgress.stage("场地约球", "正在核对这些场地正在招募的约球局"));
+                result.addAll(bound.stream().limit(MAX_ACTIVITY_CARDS).toList());
+                continue;
+            }
+            List<AgentCard> cityWide = safeTool(run.getRequestId(), "activities:" + sportCode,
                     () -> activityTool.searchJoinableActivities(sportCode, context.city(),
                             context.requirement().getLevel(),
                             context.requirement().getTargetDate(),
                             context.requirement().getStartTime(),
                             context.requirement().getEndTime(),
-                            userId).stream().limit(2).toList()));
+                            userId).stream().limit(2).toList());
+            cityWide.forEach(card -> card.getMeta().put("placeBinding", "city"));
+            result.addAll(cityWide);
         }
-        return result;
+        return distinctActivities(result).stream().limit(MAX_ACTIVITY_CARDS).toList();
     }
 
     /**
@@ -416,24 +595,40 @@ public class AgentServiceImpl implements IAgentService, AgentGraphNodeHandler {
         run.emit(new AgentGraphProgress("cards", context.cards()));
     }
 
-    /** Retrieves only entity-bound reviews/blogs and never changes hard business facts. */
+    /**
+     * 推荐路径的可选补充节点。
+     *
+     * <p>RAG 在这里只做「给候选卡片附证据」，不产出答案。开关关闭、超时或异常都视为本轮
+     * 没有软知识：卡片和打分链路照常走，绝不因为检索失败中断推荐。</p>
+     */
     @Override
     public void enrichKnowledge(AgentGraphRunContext run) {
         AgentContext context = run.require(RUN_CONTEXT, AgentContext.class);
-        if (context.cards().isEmpty() || clarification(run) != null) {
+        if (routeIntentOf(run) != AgentRouteIntent.RECOMMEND
+                || context.cards().isEmpty()
+                || clarification(run) != null
+                || !agentProperties.isRagEnabled()) {
             run.put(AgentGraphState.RAG_EVIDENCE_COUNT, 0);
             return;
         }
         run.emit(AgentGraphProgress.stage("检索体验", "正在核对相关评价、博客和装备心得"));
-        List<AgentCard> enriched = timed(run.getRequestId(), "rag",
-                () -> ragService.enrich(run.getRequest().getMessage(), context.city(),
-                        context.requirement(), context.cards()));
-        int evidenceCount = enriched.stream()
-                .mapToInt(card -> card.getMeta() != null && card.getMeta().get("ragEvidence") instanceof List<?> list
-                        ? list.size() : 0)
-                .sum();
-        run.put(RUN_CONTEXT, context.withCards(enriched));
-        run.put(AgentGraphState.RAG_EVIDENCE_COUNT, evidenceCount);
+        try {
+            List<AgentCard> enriched = callWithTimeout(run.getRequestId(), "rag",
+                    () -> ragService.enrich(run.getRequest().getMessage(), context.city(),
+                            context.requirement(), context.cards()));
+            int evidenceCount = enriched.stream()
+                    .mapToInt(card -> card.getMeta() != null && card.getMeta().get("ragEvidence") instanceof List<?> list
+                            ? list.size() : 0)
+                    .sum();
+            run.put(RUN_CONTEXT, context.withCards(enriched));
+            run.put(AgentGraphState.RAG_EVIDENCE_COUNT, evidenceCount);
+        } catch (RuntimeException ex) {
+            // 软知识是可选项：失败只留痕，不改变候选、不打分、不影响答案生成。
+            log.warn("agent.rag degraded requestId={} reason={} message={}",
+                    run.getRequestId(), ex.getClass().getSimpleName(), ex.getMessage());
+            run.put(AgentGraphState.RAG_DEGRADED, true);
+            run.put(AgentGraphState.RAG_EVIDENCE_COUNT, 0);
+        }
     }
 
     /** Applies one explainable scoring policy after all hard facts and soft evidence are available. */
@@ -457,8 +652,6 @@ public class AgentServiceImpl implements IAgentService, AgentGraphNodeHandler {
         AgentClarificationResolver.Clarification clarification = clarification(run);
         if (clarification != null) {
             AgentDecisionResult decision = new AgentDecisionResult(clarification.answer(), List.of());
-            AgentRequirement requirement = run.require(RUN_REQUIREMENT, AgentRequirement.class);
-            requirement.setLastSelectedCardIds(List.of());
             run.put(RUN_DECISION, decision);
             run.put(RUN_MODEL_ENABLED, safeChatClientBuilder() != null);
             run.put(AgentGraphState.SELECTED_COUNT, 0);
@@ -471,8 +664,6 @@ public class AgentServiceImpl implements IAgentService, AgentGraphNodeHandler {
         // 无效 ID 被丢弃，模型不可用时则使用本地可解释摘要降级。
         AgentDecisionResult decision = timed(run.getRequestId(), "model",
                 () -> callModelOrFallback(run.getRequest(), context, chatClientBuilder, run.getLoginUser()));
-        AgentRequirement requirement = run.require(RUN_REQUIREMENT, AgentRequirement.class);
-        requirement.setLastSelectedCardIds(decision.cards().stream().map(AgentCard::getCardId).toList());
         run.put(RUN_DECISION, decision);
         run.put(RUN_MODEL_ENABLED, chatClientBuilder != null);
         run.put(AgentGraphState.SELECTED_COUNT, decision.cards().size());
@@ -485,6 +676,15 @@ public class AgentServiceImpl implements IAgentService, AgentGraphNodeHandler {
         AgentRequirement requirement = run.require(RUN_REQUIREMENT, AgentRequirement.class);
         AgentContext context = run.require(RUN_CONTEXT, AgentContext.class);
         AgentDecisionResult decision = run.require(RUN_DECISION, AgentDecisionResult.class);
+        AgentRouteIntent intent = routeIntentOf(run);
+        List<AgentKnowledgeCitation> citations = citationsOf(run);
+
+        // 四条路径共用这一处：选中集合、跨轮锚点、结构化记忆保持一致。
+        requirement.setLastSelectedCardIds(decision.cards().stream()
+                .map(AgentCard::getCardId)
+                .filter(cardId -> cardId != null && !cardId.isBlank())
+                .toList());
+        updateFocusEntity(requirement, decision.cards());
 
         // 外部模型和业务工具已经全部执行完毕，这里只开启一个短事务保存最终回答。
         // 避免在等待高德/大模型期间长期占用数据库连接和事务锁。
@@ -499,17 +699,19 @@ public class AgentServiceImpl implements IAgentService, AgentGraphNodeHandler {
         AgentContext selectedContext = context.withCards(decision.cards());
         AgentClarificationResolver.Clarification clarification = clarification(run);
         List<String> replies = clarification == null
-                ? quickReplies(selectedContext)
+                ? quickReplies(selectedContext, intent)
                 : clarification.quickReplies();
         AgentChatResponse response = new AgentChatResponse(
                 turn.conversationId(),
                 decision.answer(),
                 decision.cards(),
                 replies,
-                Boolean.TRUE.equals(run.getAttributes().get(RUN_MODEL_ENABLED)));
+                Boolean.TRUE.equals(run.getAttributes().get(RUN_MODEL_ENABLED)),
+                citations);
         run.put(AgentGraphState.RESPONSE, response);
-        log.info("agent.total requestId={} conversationId={} elapsedMs={} cards={}",
-                run.getRequestId(), turn.conversationId(), elapsedMillis(run.getStartedNanos()), decision.cards().size());
+        log.info("agent.total requestId={} conversationId={} intent={} elapsedMs={} cards={} citations={}",
+                run.getRequestId(), turn.conversationId(), intent.code(),
+                elapsedMillis(run.getStartedNanos()), decision.cards().size(), citations.size());
     }
 
     @Override
@@ -648,23 +850,36 @@ public class AgentServiceImpl implements IAgentService, AgentGraphNodeHandler {
     private List<AgentCard> safeTool(String requestId,
                                      String step,
                                      Supplier<List<AgentCard>> supplier) {
-        FutureTask<List<AgentCard>> task = new FutureTask<>(() -> timed(requestId, step, supplier));
+        try {
+            return callWithTimeout(requestId, step, supplier);
+        } catch (RuntimeException ex) {
+            // 单个工具失败/超时只影响它自己的分支，不能把整轮推荐拖垮。
+            log.warn("agent.step requestId={} step={} fallback=empty message={}",
+                    requestId, step, ex.getMessage());
+            return List.of();
+        }
+    }
+
+    /**
+     * 在虚拟线程上执行一次外部调用，并把等待时间限制在 tool-timeout-seconds。
+     * 与 {@link #safeTool} 的区别是：失败会抛出，由调用方决定是「空结果」还是「降级」。
+     */
+    private <T> T callWithTimeout(String requestId, String step, Supplier<T> supplier) {
+        FutureTask<T> task = new FutureTask<>(() -> timed(requestId, step, supplier));
         Thread worker = Thread.ofVirtual().name("agent-" + step).start(task);
         try {
             return task.get(Math.max(1, agentProperties.getToolTimeoutSeconds()), TimeUnit.SECONDS);
         } catch (TimeoutException ex) {
             worker.interrupt();
-            log.warn("agent.step requestId={} step={} fallback=empty reason=timeout", requestId, step);
-            return List.of();
+            throw new IllegalStateException("step timeout after "
+                    + agentProperties.getToolTimeoutSeconds() + "s: " + step, ex);
         } catch (InterruptedException ex) {
             worker.interrupt();
             Thread.currentThread().interrupt();
-            return List.of();
+            throw new IllegalStateException("step interrupted: " + step, ex);
         } catch (ExecutionException ex) {
             Throwable cause = ex.getCause() == null ? ex : ex.getCause();
-            log.warn("agent.step requestId={} step={} fallback=empty message={}",
-                    requestId, step, cause.getMessage());
-            return List.of();
+            throw new IllegalStateException("step failed: " + step + " (" + cause.getMessage() + ")", cause);
         }
     }
 
@@ -685,6 +900,251 @@ public class AgentServiceImpl implements IAgentService, AgentGraphNodeHandler {
 
     private long elapsedMillis(long startedNanos) {
         return TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedNanos);
+    }
+
+    // ---------------------------------------------------------------------
+    // 分流、知识问答与跨轮锚点
+    // ---------------------------------------------------------------------
+
+    private AgentRouteIntent routeIntentOf(AgentGraphRunContext run) {
+        Object value = run.getAttributes().get(AgentGraphState.INTENT);
+        if (value instanceof AgentRouteIntent intent) {
+            return intent;
+        }
+        return AgentRouteIntent.fromCode(value == null ? null : value.toString());
+    }
+
+    /** 无卡片路径（闲聊 / 人工 / 无证据问答）统一的收口。 */
+    private void completeWithoutCards(AgentGraphRunContext run, String answer) {
+        run.put(RUN_DECISION, new AgentDecisionResult(answer, List.of()));
+        // aiEnabled 表示「模型是否可用」，不是「本轮是否用了模型」，否则前端徽标会误判。
+        run.put(RUN_MODEL_ENABLED, safeChatClientBuilder() != null);
+        run.put(AgentGraphState.SELECTED_COUNT, 0);
+        run.put(AgentGraphState.CITATIONS, List.of());
+        run.put(AgentGraphState.RAG_EVIDENCE_COUNT, 0);
+    }
+
+    private IAgentKnowledgeRetriever knowledgeRetriever() {
+        if (knowledgeRetrieverProvider == null) {
+            return null;
+        }
+        try {
+            return knowledgeRetrieverProvider.getIfAvailable();
+        } catch (BeansException ex) {
+            return null;
+        }
+    }
+
+    private int knowledgeTopK() {
+        return Math.max(1, Math.min(agentProperties.getKnowledgeTopK(), 10));
+    }
+
+    /** 检索降级：记录原因、清空引用，由作答节点走证据门禁。 */
+    private void degradeKnowledge(AgentGraphRunContext run, String reason) {
+        log.info("agent.rag.retrieve degraded requestId={} reason={}", run.getRequestId(), reason);
+        run.put(AgentGraphState.CITATIONS, List.of());
+        run.put(AgentGraphState.RAG_HIT_COUNT, 0);
+        run.put(AgentGraphState.RAG_DEGRADED, true);
+    }
+
+    /** 子块命中 → 引用条目：按分数过滤后重新编号，ref-001 一定是最高分那条。 */
+    private List<AgentKnowledgeCitation> citations(List<AgentKnowledgeHit> hits) {
+        if (hits == null || hits.isEmpty()) {
+            return List.of();
+        }
+        double minScore = Math.max(0D, Math.min(1D, agentProperties.getKnowledgeMinScore()));
+        int limit = knowledgeTopK();
+        List<AgentKnowledgeCitation> result = new ArrayList<>();
+        for (AgentKnowledgeHit hit : hits) {
+            if (hit == null || hit.getScore() < minScore) {
+                continue;
+            }
+            String refId = "ref-" + String.format("%03d", result.size() + 1);
+            result.add(new AgentKnowledgeCitation(
+                    refId,
+                    hit.getEntityType(),
+                    hit.getEntityId(),
+                    hit.getDocTitle(),
+                    hit.getDocType(),
+                    hit.getSectionPath() == null ? List.of() : hit.getSectionPath(),
+                    excerpt(hit.getContent(), 160),
+                    Math.round(hit.getScore() * 1000D) / 1000D,
+                    hit.getSourceFile(),
+                    hit.getPageNo()));
+            if (result.size() >= limit) {
+                break;
+            }
+        }
+        return result;
+    }
+
+    @SuppressWarnings("unchecked")
+    private List<AgentKnowledgeCitation> citationsOf(AgentGraphRunContext run) {
+        Object value = run.getAttributes().get(AgentGraphState.CITATIONS);
+        return value instanceof List<?> list ? (List<AgentKnowledgeCitation>) list : List.of();
+    }
+
+    /** 检索语句 = 用户原话 + 聚焦实体名，让「这个场地」也能召回实体绑定文档。 */
+    private String knowledgeQuery(String message, AgentRequirement requirement) {
+        String query = message == null ? "" : message.trim();
+        String label = requirement == null ? null : requirement.getFocusEntityLabel();
+        if (notBlank(label) && !query.contains(label)) {
+            query = (query + " " + label).trim();
+        }
+        return query;
+    }
+
+    private String knowledgeMissAnswer(AgentRequirement requirement, boolean focusReference) {
+        String label = focusReference ? requirement.getFocusEntityLabel() : null;
+        if (notBlank(label)) {
+            return "我暂时没有查到「" + label + "」相关的资料，不想凭空给你一个可能错的答案。"
+                    + "可以补充具体项目或规则名称再问一次，也可以让我直接帮你找附近可订的场地。";
+        }
+        return "我暂时没有查到与这个问题直接相关的资料，不想凭空给你一个可能错的答案。"
+                + "可以补充场馆名或商品名再问一次，也可以让我直接帮你找附近可订的场地。";
+    }
+
+    /** 模型不可用时的本地回答：只罗列证据原文，不做推断。 */
+    private String localKnowledgeAnswer(List<AgentKnowledgeCitation> citations) {
+        StringBuilder answer = new StringBuilder("我查到的资料如下：\n\n");
+        for (AgentKnowledgeCitation citation : citations) {
+            answer.append(citation.getRefId()).append(" 《")
+                    .append(firstNotBlank(citation.getDocTitle(), "平台资料")).append("》");
+            if (citation.getSectionPath() != null && !citation.getSectionPath().isEmpty()) {
+                answer.append(" · ").append(String.join(" / ", citation.getSectionPath()));
+            }
+            answer.append("：").append(citation.getExcerpt()).append("\n\n");
+        }
+        return answer.append("以上内容来自平台文档，具体价格与可售时段请以场馆、商品卡片上的实时数据为准。")
+                .toString();
+    }
+
+    private String modelKnowledgeAnswer(AgentGraphRunContext run,
+                                        ChatClient.Builder builder,
+                                        List<AgentKnowledgeCitation> citations) {
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("userMessage", run.getRequest().getMessage());
+        payload.put("citations", citations.stream().map(this::citationForModel).toList());
+        try {
+            String content = builder.build()
+                    .prompt()
+                    .system(KNOWLEDGE_SYSTEM_PROMPT)
+                    .user(writeJson(payload))
+                    .call()
+                    .content();
+            if (content != null && !content.isBlank()) {
+                return content.trim();
+            }
+            log.warn("agent.rag.answer empty content requestId={}", run.getRequestId());
+        } catch (RuntimeException ex) {
+            log.warn("agent.rag.answer model failed requestId={} message={}",
+                    run.getRequestId(), ex.getMessage());
+        }
+        return localKnowledgeAnswer(citations);
+    }
+
+    private Map<String, Object> citationForModel(AgentKnowledgeCitation citation) {
+        Map<String, Object> data = new LinkedHashMap<>();
+        data.put("refId", citation.getRefId());
+        data.put("docTitle", citation.getDocTitle());
+        data.put("sectionPath", citation.getSectionPath());
+        data.put("entityType", citation.getEntityType());
+        data.put("entityId", citation.getEntityId());
+        data.put("content", excerpt(citation.getExcerpt(), 300));
+        return data;
+    }
+
+    private String excerpt(String content, int limit) {
+        String text = content == null ? "" : content.replaceAll("\\s+", " ").trim();
+        return text.length() <= limit ? text : text.substring(0, limit) + "…";
+    }
+
+    /**
+     * 写入跨轮锚点：优先场所，其次场馆团购，再次装备，最后约球。
+     * 没有新卡片时保留上一轮锚点，保证「这个场地几点关门」这种追问不断链。
+     */
+    private void updateFocusEntity(AgentRequirement requirement, List<AgentCard> selected) {
+        AgentCard anchor = selected.stream()
+                .filter(card -> AgentConstants.CARD_PLACE.equals(card.getType()))
+                .findFirst()
+                .or(() -> selected.stream()
+                        .filter(card -> AgentConstants.CARD_VENUE_PRODUCT.equals(card.getType()))
+                        .findFirst())
+                .or(() -> selected.stream()
+                        .filter(card -> AgentConstants.CARD_EQUIPMENT.equals(card.getType())
+                                || AgentConstants.CARD_SECKILL.equals(card.getType()))
+                        .findFirst())
+                .or(() -> selected.stream()
+                        .filter(card -> AgentConstants.CARD_ACTIVITY.equals(card.getType()))
+                        .findFirst())
+                .orElse(null);
+        if (anchor == null) {
+            return;
+        }
+        String type = focusEntityType(anchor);
+        String id = focusEntityId(anchor);
+        if (type == null || id.isBlank()) {
+            return;
+        }
+        requirement.setFocusEntityType(type);
+        requirement.setFocusEntityId(id);
+        requirement.setFocusEntityLabel(anchor.getTitle());
+    }
+
+    private String focusEntityType(AgentCard card) {
+        String type = card.getType();
+        if (type == null) {
+            return null;
+        }
+        return switch (type) {
+            case AgentConstants.CARD_PLACE, AgentConstants.CARD_VENUE_PRODUCT -> "venue";
+            case AgentConstants.CARD_EQUIPMENT, AgentConstants.CARD_SECKILL -> "product";
+            case AgentConstants.CARD_ACTIVITY -> "activity";
+            default -> null;
+        };
+    }
+
+    private String focusEntityId(AgentCard card) {
+        if (AgentConstants.CARD_VENUE_PRODUCT.equals(card.getType())) {
+            // 团购的锚点是它所在的真实场所，用户追问「这个场地」时指的是场馆而不是某个套餐。
+            String placeId = card.getMeta() == null ? "" : String.valueOf(card.getMeta().getOrDefault("placeId", ""));
+            if (notBlank(placeId)) {
+                return placeId;
+            }
+        }
+        return card.getAction() == null ? "" : firstNotBlank(card.getAction().getId(), "");
+    }
+
+    private boolean matchesSport(AgentCard place, String sportCode) {
+        if (sportCode == null || sportCode.isBlank()) {
+            return true;
+        }
+        String placeSport = stringMeta(place, "sportCode");
+        return placeSport.isBlank() || placeSport.equals(sportCode);
+    }
+
+    private List<AgentCard> distinctActivities(List<AgentCard> cards) {
+        LinkedHashMap<String, AgentCard> unique = new LinkedHashMap<>();
+        for (AgentCard card : cards) {
+            String key = card.getAction() == null || !notBlank(card.getAction().getId())
+                    ? firstNotBlank(card.getTitle(), "") + "|" + firstNotBlank(card.getSubtitle(), "")
+                    : card.getAction().getId();
+            unique.putIfAbsent(key, card);
+        }
+        return new ArrayList<>(unique.values());
+    }
+
+    private String abbreviate(String value) {
+        return value == null || value.length() <= 12 ? value : value.substring(0, 12);
+    }
+
+    private String stringAttribute(AgentGraphRunContext run, String key) {
+        Object value = run.getAttributes().get(key);
+        return value == null ? "" : String.valueOf(value);
+    }
+
+    private boolean notBlank(String value) {
+        return value != null && !value.isBlank();
     }
 
     private String timePreference(AgentRequirement requirement) {
@@ -1025,7 +1485,11 @@ public class AgentServiceImpl implements IAgentService, AgentGraphNodeHandler {
                 stage, result.aiCount(), result.ruleCount());
     }
 
-    private List<String> quickReplies(AgentContext context) {
+    private List<String> quickReplies(AgentContext context, AgentRouteIntent intent) {
+        // 非推荐路径没有卡片，按意图给能直接执行的下一步，而不是沿用卡片相关的追问。
+        if (intent != AgentRouteIntent.RECOMMEND) {
+            return intentQuickReplies(intent);
+        }
         List<String> replies = new ArrayList<>();
         if (hasCardType(context, AgentConstants.CARD_PLACE)) {
             addQuickReply(replies, "看看这些场所的团购");
@@ -1077,13 +1541,28 @@ public class AgentServiceImpl implements IAgentService, AgentGraphNodeHandler {
         return replies.stream().limit(4).toList();
     }
 
+    /** 非推荐路径的追问必须能被结构化解析器执行，不能只给模糊的操作名。 */
+    private List<String> intentQuickReplies(AgentRouteIntent intent) {
+        return switch (intent) {
+            case CHITCHAT -> List.of("帮我找今晚附近的场地", "看看今晚有哪些约球局");
+            case RAG_QA -> List.of("看看附近可订的场地", "今晚附近能打球吗");
+            case HUMAN -> List.of("先帮我找场地", "查看预约规则");
+            case RECOMMEND -> List.of();
+        };
+    }
+
     private boolean hasCardType(AgentContext context, String cardType) {
         return context.cards().stream().anyMatch(card -> cardType.equals(card.getType()));
     }
 
     private boolean hasIntent(AgentContext context, String intent) {
-        return context.requirement().getIntents() != null
-                && context.requirement().getIntents().contains(intent);
+        return hasIntent(context.requirement(), intent);
+    }
+
+    private boolean hasIntent(AgentRequirement requirement, String intent) {
+        return requirement != null
+                && requirement.getIntents() != null
+                && requirement.getIntents().contains(intent);
     }
 
     private void addQuickReply(List<String> replies, String text) {
