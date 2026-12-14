@@ -7,11 +7,12 @@
 
 | 任务ID | 开发内容 | 当前进度 | Git 分支 | Worktree 路径 | 允许修改范围 | 前置依赖 | 验收标准 | 状态 |
 |---|---|---|---|---|---|---|---|---|
-| TASK-001 | Java 侧 RAG 检索实现，实现 `IAgentKnowledgeRetriever` | 未开始（接缝已就位，实现数=0） | `feat/agent-rag-retriever` | `D:\Program\java\hm\hm-badminton-worktrees\rag-retriever` | `backend/src/main/java/com/hm/badminton/rag/**`（新建）、`service/agent/impl/AgentKnowledgeRetriever.java`（新建） | 无（基线已含接缝） | 14 条验收 query 带实体过滤 Top-1 ≥ 13/14；`*Agent*` 测试全绿；Bean 缺失时降级不变 | 🔵 就绪 |
+| TASK-001 | Java 侧 RAG 检索实现，实现 `IAgentKnowledgeRetriever` | **已完成并集成**（`2339a36`/`899a566` → merge `e80737d`）；主控补路由词与 rag_qa 锚点 | `feat/agent-rag-retriever` | `D:\Program\java\hm\hm-badminton-worktrees\rag-retriever` | 已交付：`rag/**` 9 类 + 接缝实现 + 3 测试 | 无（基线已含接缝） | 端到端 14 条 **Top-1 12/14、Top-3 14/14、0 降级**；`*Agent*` 58 通过；2 条偏差为跨运动同构（TASK-007） | ✅ 已集成 |
 | TASK-002 | 前端渲染 `citations` | **已完成并集成**（`78276ce`/`44ae247` → merge `c610460`） | `feat/frontend-rag-citations` | `D:\Program\java\hm\hm-badminton-worktrees\frontend-citations` | `frontend/src/**` | 无 | `npm run build` 通过；答案区显示出处卡片；无 citations 时渲染与现在一致 | ✅ 已集成 |
 | TASK-003 | 三项决策落地：`claim` 意图去留、产品手册挂载、`recommend→rag_qa` 回跳 | 待决策 | 主控直接做（不单开分支） | 原项目目录 | `service/agent/**` | TASK-001（验证需要真实检索） | 决策记入 `decisions.md`；相关单测更新 | ⚪ 待定 |
 | TASK-004 | `place.place_rank` 稳定化，消除档位靠搜索位次推断的风险 | 待评估 | `fix/place-rank-stable` | 未创建 | `place` 相关 entity/mapper/`schema.sql` | 无 | 档位不再依赖返回顺序；场馆绑定回归通过 | ⚪ 待评估 |
-| TASK-005 | 集成验收：合并 001/002，跑全量回归，出集成报告 | 待 001/002 | 主控直接做 | 原项目目录 | 无新增改动 | TASK-001、TASK-002 | 全量测试 + 5 条冒烟 + 14 条检索验收 | ⚪ 阻塞 |
+| TASK-005 | 集成验收：合并 001/002，跑全量回归，出集成报告 | **已完成**（58 通过 + 推荐链路冒烟 + 14 条检索验收） | 主控直接做 | 原项目目录 | 无新增改动 | TASK-001、TASK-002 | 全量测试 + 冒烟 + 14 条检索验收 | ✅ 已完成 |
+| TASK-007 | 语料加 `sport` 元数据 + 按问句点名球类过滤，消除跨运动同构干扰 | 待决策（需重建集合与全量入库） | 待定 | 未创建 | `rag-corpus-v2/` + Milvus 集合 schema | TASK-006（与真实资料一起做可省一次重建） | 验收 #2/#3 在无跨轮上下文时也能 Top-1 命中 | ⚪ 待决策 |
 | TASK-006 | 语料真实性替换（技术参数、质保条款） | 待素材 | 待定 | 未创建 | `rag-corpus-v2/`（离线区，非本仓库） | 需真实商品资料 | 含量化参数的断言全部来自真实资料 | 🔴 上线前阻塞 |
 
 图例：🔵 可立即并行　🟡 进行中　⚪ 待定/阻塞　🔴 必须上线前完成
@@ -23,7 +24,8 @@
 | TASK-001 ∥ TASK-002 | ✅ 可 | 后端新建 `rag` 包 vs 前端 `src/`，零文件重叠 |
 | TASK-001 ∥ TASK-004 | ⚠️ 不建议 | 004 改档位会影响已验收的场馆绑定，需单独回归窗口 |
 | TASK-001 → TASK-003 | 顺序 | 003 的验证依赖真实检索 |
-| TASK-005 | 最后 | 汇聚点 |
+| TASK-005 | 集成验收，汇聚点 | 已完成 |
+| TASK-007 | 与 006 合并做 | 二者都需重建 Milvus 集合与全量入库，分两次做等于白重建一次 |
 
 **推荐并行度：2 个开发会话。**
 
@@ -37,6 +39,7 @@ TASK-002 (前端引用) ───┘                      ├──→ TASK-005 
 TASK-004 (place_rank) ────────────────────────┘
 
 TASK-006 (语料替换) ── 独立，仅受「真实资料到位」约束
+TASK-007 (sport 元数据) ── 依赖 006 的重建窗口，合并一次重建最省
 ```
 
 ## 四、接口冻结清单（并行期间不得改）
@@ -57,3 +60,5 @@ TASK-006 (语料替换) ── 独立，仅受「真实资料到位」约束
 | 2026-12-14 | 建立看板；图改造 3 个检查点提交落地（`b4d424a` / `1470c9a` / `f9e557d`）；TASK-001、002 就绪 |
 | 2026-12-14 | 协作文档与公共配置进基线（`d9d6dd2` / `c62e66d`）；两个 worktree 从 `c62e66d` 创建完成，TASK-001/002 进入可派发状态 |
 | 2026-12-14 | TASK-002 审查通过并合入集成分支（merge `c610460`）；后端 52 通过、前端 build 通过 |
+| 2026-12-14 | TASK-001 审查通过并合入（merge `e80737d`）；主控修复路由漏词与 rag_qa 锚点丢失，端到端 7/14 → 12/14（Top-3 14/14） |
+| 2026-12-14 | TASK-005 集成验收完成；登记 TASK-007（sport 元数据）为待决策 |

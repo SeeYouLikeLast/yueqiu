@@ -90,6 +90,6 @@ SSE 新增事件 `citations`（payload 即上述列表）。前端旧分支会�
 | 绑定标记 | 卡片 meta `placeBinding` = `exact` \| `city` |
 | PG 库 | `hbadminton_rag`，账号 `insurance/insurance123`，127.0.0.1:5432 |
 | PG 表 | `rag_documents`（29 行）、`parent_chunks`（965 行） |
-| Milvus | `hbadminton_kb`，127.0.0.1:19530，1024 维 COSINE |
+| Milvus | `hbadminton_kb`，127.0.0.1:19530，1024 维 **L2**（原先误写 COSINE，TASK-001 实测索引 metric 为 L2；改度量需重建集合与全量入库，不得只改客户端） |
 | 嵌入模型 | DashScope `text-embedding-v4`（本机无 Ollama，**不要**按旧方案写 Ollama 客户端） |
 | 重建语料 | `python _ingest_rag.py`（全量约 60 秒，`--dry-run` 先验） |
