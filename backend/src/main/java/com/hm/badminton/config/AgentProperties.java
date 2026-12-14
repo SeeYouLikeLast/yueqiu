@@ -21,6 +21,11 @@ public class AgentProperties {
     private int ragCandidateLimit = 48;
     private int ragTopK = 3;
     private int ragEmbeddingCacheDays = 7;
+    /** 知识问答链路。检索器 Bean 缺失时即使为 true 也会降级，不会中断对话。 */
+    private boolean knowledgeRagEnabled = true;
+    private int knowledgeTopK = 5;
+    /** 证据门禁阈值：最高分低于该值视为「没有查到」，不允许模型自由发挥。 */
+    private double knowledgeMinScore = 0.35d;
     /** Use the model only when deterministic rules report a complex or ambiguous message. */
     private boolean requirementModelExtractionEnabled = true;
     private int requirementModelMinLength = 24;

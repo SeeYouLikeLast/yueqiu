@@ -36,4 +36,12 @@ public class AgentRequirement {
     private Map<String, String> fieldSources = new LinkedHashMap<>();
     private List<String> intents = new ArrayList<>();
     private List<String> lastSelectedCardIds = new ArrayList<>();
+    /**
+     * 跨轮指代锚点：用户说「这个场地几点关门」「它能退吗」时，靠它把指代接回上一轮实体。
+     * type 取 venue / product / activity；id 用卡片上的业务编号（场所是高德 POI id，商品是商品 id）。
+     */
+    private String focusEntityType;
+    private String focusEntityId;
+    /** 实体展示名，供检索侧做名称兜底解析（语料的实体编号与业务 id 不同源）。 */
+    private String focusEntityLabel;
 }

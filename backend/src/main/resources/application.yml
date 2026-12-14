@@ -116,6 +116,10 @@ hm:
     requirement-model-min-length: 24
     requirement-model-min-confidence: 0.55
     rag-embedding-cache-days: 7
+    # 知识问答（场地/商品手册、预约规则）：检索器未就绪时自动降级为无引用回答。
+    knowledge-rag-enabled: ${AI_KNOWLEDGE_RAG_ENABLED:true}
+    knowledge-top-k: 5
+    knowledge-min-score: 0.35
   seckill:
     # 默认优先 RocketMQ 异步落库；MQ 未部署或投递失败时可降级为同步事务落库。
     mq-enabled: ${SECKILL_MQ_ENABLED:true}
