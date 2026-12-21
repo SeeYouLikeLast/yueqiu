@@ -3197,14 +3197,29 @@ p {
   border-radius: 8px;
   background: #ffffff;
   overflow-wrap: anywhere;
+  cursor: pointer;
   transition: border-color 0.2s ease, background 0.2s ease, box-shadow 0.2s ease;
 }
 
-/* 从正文编号跳转过来时的短暂高亮，2.4s 后由脚本移除。 */
-.agent-citation-item.is-active {
-  border-color: #15845f;
-  background: #f2fbf6;
-  box-shadow: 0 0 0 2px rgba(21, 132, 95, 0.14);
+/* 出处条目可点击打开原文预览：键盘聚焦也给同样的描边反馈。 */
+.agent-citation-item:hover,
+.agent-citation-item:focus-visible {
+  border-color: #b9d8c5;
+  background: #f7fcf9;
+  outline: none;
+}
+
+.agent-citation-item:focus-visible {
+  box-shadow: 0 0 0 2px rgba(21, 132, 95, 0.18);
+}
+
+.agent-citation-open {
+  flex: 0 0 auto;
+  margin-left: auto;
+  color: #15845f;
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
 }
 
 .agent-citation-head {
