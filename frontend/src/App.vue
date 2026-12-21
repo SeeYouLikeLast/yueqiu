@@ -389,7 +389,7 @@ type AgentMessage = {
   role: 'user' | 'assistant'
   content: string
   cards?: AgentCard[]
-  // 可选：历史接口尚未返回 citations，缺失时必须照旧渲染，不能出现空区块。
+  quickReplies?: string[]
   citations?: AgentKnowledgeCitation[]
 }
 
@@ -405,7 +405,7 @@ type AgentMessageRecord = {
   role: string
   content: string
   cards?: AgentCard[]
-  // 历史回放允许没有出处（老会话没存），因此这里必须是可选字段。
+  quickReplies?: string[]
   citations?: AgentKnowledgeCitation[]
   createdAt?: string
 }
@@ -1290,7 +1290,7 @@ function toAgentMessage(record: AgentMessageRecord): AgentMessage | null {
     role,
     content: record.content,
     cards: record.cards || [],
-    // 历史接口目前不返回出处，normalize 后为空数组，模板按长度整块跳过。
+    quickReplies: record.quickReplies,
     citations: normalizeAgentCitations(record.citations)
   }
 }
@@ -1444,7 +1444,7 @@ function syncAgentQuickRepliesFromMessages() {
   for (let i = agentMessages.value.length - 1; i >= 0; i--) {
     const item = agentMessages.value[i]
     if (item.role === 'assistant' && item.id !== 'welcome') {
-      agentQuickReplies.value = buildAgentFollowUps(item.cards || [], item.content)
+      agentQuickReplies.value = agentNextQuickReplies(item.quickReplies, item.cards || [], item.content)
       return
     }
   }
@@ -3243,6 +3243,7 @@ async function sendAgentMessage(
         role: 'assistant',
         content: result.answer,
         cards: result.cards || [],
+        quickReplies: result.quickReplies,
         citations
       }
     ]

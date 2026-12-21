@@ -10,6 +10,8 @@ import com.hm.badminton.constants.AgentConstants;
 import com.hm.badminton.constants.RedisConstants;
 import com.hm.badminton.dto.agent.AgentCard;
 import com.hm.badminton.dto.agent.AgentChatRequest;
+import com.hm.badminton.dto.agent.AgentChatResponse;
+import com.hm.badminton.dto.agent.AgentKnowledgeCitation;
 import com.hm.badminton.dto.agent.AgentConversationView;
 import com.hm.badminton.dto.agent.AgentMessageView;
 import com.hm.badminton.dto.agent.AgentRequirement;
@@ -109,21 +111,20 @@ public class AgentPersistenceService implements IAgentPersistenceService {
     @Override
     @Transactional
     public void completeTurn(AgentTurnContext turn,
-                             String answer,
-                             List<AgentCard> cards,
+                             AgentChatResponse response,
                              AgentRequirement requirement) {
         if (turn.anonymous()) {
-            completeAnonymousTurn(turn, answer, cards, requirement);
+            completeAnonymousTurn(turn, response, requirement);
         } else {
-            completeAuthenticatedTurn(turn, answer, cards, requirement);
+            completeAuthenticatedTurn(turn, response, requirement);
         }
     }
 
     protected void completeAuthenticatedTurn(AgentTurnContext turn,
-                                             String answer,
-                                             List<AgentCard> cards,
+                                             AgentChatResponse response,
                                              AgentRequirement requirement) {
-        insertMessage(turn.conversationId(), turn.userId(), AgentConstants.ROLE_ASSISTANT, answer, cards);
+        insertMessage(turn.conversationId(), turn.userId(), AgentConstants.ROLE_ASSISTANT,
+                response.getAnswer(), MessageDetails.from(response));
         conversationMapper.updateById(new AgentConversation()
                 .setId(turn.conversationId())
                 .setRequirementsJson(writeJson(requirement))
@@ -131,8 +132,7 @@ public class AgentPersistenceService implements IAgentPersistenceService {
     }
 
     private void completeAnonymousTurn(AgentTurnContext turn,
-                                       String answer,
-                                       List<AgentCard> cards,
+                                       AgentChatResponse response,
                                        AgentRequirement requirement) {
         String anonymousId = requireAnonymousId(turn.anonymousId());
         AnonymousConversation conversation = readAnonymousConversation(anonymousId, turn.conversationId());
@@ -141,7 +141,7 @@ public class AgentPersistenceService implements IAgentPersistenceService {
         }
         LocalDateTime now = LocalDateTime.now();
         appendAnonymousMessage(anonymousId, turn.conversationId(), AgentConstants.ROLE_ASSISTANT,
-                answer, cards, now);
+                response.getAnswer(), MessageDetails.from(response), now);
         saveAnonymousConversation(anonymousId,
                 conversation.withRequirement(writeJson(requirement)).withUpdatedAt(now));
     }
@@ -254,14 +254,14 @@ public class AgentPersistenceService implements IAgentPersistenceService {
                                Long userId,
                                String role,
                                String content,
-                               List<AgentCard> cards) {
+                               MessageDetails details) {
         messageMapper.insert(new AgentMessage()
                 .setId(idGenerator.nextId())
                 .setConversationId(conversationId)
                 .setUserId(userId)
                 .setRole(role)
                 .setContent(content)
-                .setCardsJson(cards == null || cards.isEmpty() ? null : writeJson(cards))
+                .setCardsJson(details == null ? null : writeJson(details))
                 .setCreatedAt(LocalDateTime.now()));
     }
 
@@ -269,13 +269,13 @@ public class AgentPersistenceService implements IAgentPersistenceService {
                                         Long conversationId,
                                         String role,
                                         String content,
-                                        List<AgentCard> cards,
+                                        MessageDetails details,
                                         LocalDateTime now) {
         AgentMessageView view = new AgentMessageView();
         view.setId(negativeId(idGenerator.nextId()));
         view.setRole(role);
         view.setContent(content);
-        view.setCards(cards == null ? List.of() : cards);
+        if (details != null) details.applyTo(view);
         view.setCreatedAt(now);
         String key = messagesKey(anonymousId, conversationId);
         redisTemplate.opsForList().rightPush(key, writeJson(view));
@@ -376,7 +376,7 @@ public class AgentPersistenceService implements IAgentPersistenceService {
         view.setId(message.getId());
         view.setRole(message.getRole());
         view.setContent(message.getContent());
-        view.setCards(readCards(message.getCardsJson()));
+        restoreDetails(view, message.getCardsJson());
         view.setCreatedAt(message.getCreatedAt());
         return view;
     }
@@ -389,15 +389,31 @@ public class AgentPersistenceService implements IAgentPersistenceService {
         }
     }
 
-    private List<AgentCard> readCards(String json) {
-        if (json == null || json.isBlank()) {
-            return List.of();
+    // 旧版 cards_json 是卡片数组。新回答保存同一轮的展示数据，避免重查时资料和编号错位。
+    private record MessageDetails(List<AgentCard> cards, List<AgentKnowledgeCitation> citations,
+                                  List<String> quickReplies) {
+        static MessageDetails from(AgentChatResponse response) {
+            return new MessageDetails(response.getCards(), response.getCitations(), response.getQuickReplies());
         }
+
+        void applyTo(AgentMessageView view) {
+            if (cards != null) view.setCards(cards);
+            if (citations != null) view.setCitations(citations);
+            if (quickReplies != null) view.setQuickReplies(quickReplies);
+        }
+    }
+
+    private void restoreDetails(AgentMessageView view, String json) {
+        if (json == null || json.isBlank()) return;
         try {
-            return objectMapper.readValue(json, new TypeReference<>() {
-            });
+            if (json.stripLeading().startsWith("[")) {
+                view.setCards(objectMapper.readValue(json, new TypeReference<List<AgentCard>>() {}));
+            } else {
+                MessageDetails details = objectMapper.readValue(json, MessageDetails.class);
+                if (details != null) details.applyTo(view);
+            }
         } catch (JsonProcessingException ignored) {
-            return List.of();
+            // 单条旧记录的附加数据损坏时仍保留正文。
         }
     }
 

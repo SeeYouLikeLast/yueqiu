@@ -747,16 +747,6 @@ public class AgentServiceImpl implements IAgentService, AgentGraphNodeHandler {
                 .toList());
         updateFocusEntity(requirement, decision.cards(), citations);
 
-        // 外部模型和业务工具已经全部执行完毕，这里只开启一个短事务保存最终回答。
-        // 避免在等待高德/大模型期间长期占用数据库连接和事务锁。
-        timed(run.getRequestId(), "persist-answer", () -> {
-            persistenceService.completeTurn(turn, decision.answer(), decision.cards(), requirement);
-            return null;
-        });
-
-        // Redis 保存结构化短期记忆，用于下一轮“换成更近的”等追问快速继承条件；
-        // MySQL 中的会话消息则负责历史记录和 Redis 失效后的恢复。
-        requirementService.cache(turn, requirement);
         AgentContext selectedContext = context.withCards(decision.cards());
         AgentClarificationResolver.Clarification clarification = clarification(run);
         List<String> replies = clarification == null
@@ -769,6 +759,17 @@ public class AgentServiceImpl implements IAgentService, AgentGraphNodeHandler {
                 replies,
                 Boolean.TRUE.equals(run.getAttributes().get(RUN_MODEL_ENABLED)),
                 citations);
+
+        // 外部模型和业务工具已经全部执行完毕，这里只开启一个短事务保存最终回答。
+        // 避免在等待高德/大模型期间长期占用数据库连接和事务锁。
+        timed(run.getRequestId(), "persist-answer", () -> {
+            persistenceService.completeTurn(turn, response, requirement);
+            return null;
+        });
+
+        // Redis 保存结构化短期记忆，用于下一轮“换成更近的”等追问快速继承条件；
+        // MySQL 中的会话消息则负责历史记录和 Redis 失效后的恢复。
+        requirementService.cache(turn, requirement);
         run.put(AgentGraphState.RESPONSE, response);
         log.info("agent.total requestId={} conversationId={} intent={} elapsedMs={} cards={} citations={}",
                 run.getRequestId(), turn.conversationId(), intent.code(),
