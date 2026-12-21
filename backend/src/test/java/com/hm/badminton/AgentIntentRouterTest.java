@@ -76,11 +76,23 @@ class AgentIntentRouterTest {
         assertThat(router.route("帮我找今晚气压正常的足球场", null)).isEqualTo(AgentRouteIntent.RECOMMEND);
     }
 
-    /** 首页「试试这样问」新增的资料型问题：必须命中知识检索，不能被当成装备推荐。 */
+    /** 首页仍保留「推荐新手装备」为推荐链路；资料型问题走知识检索。 */
     @Test
     void welcomeQuickQuestionTriggersKnowledgeRetrieval() {
         assertThat(router.route("羽毛球拍质保多久", null)).isEqualTo(AgentRouteIntent.RAG_QA);
         assertThat(router.route("推荐新手装备", null)).isEqualTo(AgentRouteIntent.RECOMMEND);
+    }
+
+    /** 推荐出装备后的追问「这款装备质保多久？」：量词指代必须识别，才能把上一轮装备锚点带进检索。 */
+    @Test
+    void quantifierReferencesCarryFocusIntoKnowledgeRetrieval() {
+        String followUp = "这款装备质保多久？";
+        assertThat(router.isFocusReference(followUp)).isTrue();
+        assertThat(router.route(followUp, null)).isEqualTo(AgentRouteIntent.RAG_QA);
+        assertThat(router.isFocusReference("这件适合新手吗")).isTrue();
+        assertThat(router.isFocusReference("这把拍子保修多久")).isTrue();
+        assertThat(router.isFocusReference("这双球鞋开胶了怎么处理")).isTrue();
+        assertThat(router.isFocusReference("帮我找今晚的场地")).isFalse();
     }
 
     @Test

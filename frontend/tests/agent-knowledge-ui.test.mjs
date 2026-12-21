@@ -7,20 +7,23 @@ const css = readFileSync(new URL('../src/styles.css', import.meta.url), 'utf8')
 const modal = readFileSync(new URL('../src/components/AgentKnowledgeDocumentModal.vue', import.meta.url), 'utf8')
 const util = readFileSync(new URL('../src/utils/knowledgePreview.ts', import.meta.url), 'utf8')
 
-test('welcome quick questions lead with equipment recommendation and keep a RAG question right after it', () => {
+test('welcome keeps four questions with equipment recommendation first; warranty is a post-recommendation follow-up', () => {
   const match = app.match(/const INITIAL_AGENT_QUICK_REPLIES = \[([^\]]+)\]/)
   assert.ok(match, 'missing INITIAL_AGENT_QUICK_REPLIES')
   const items = [...match[1].matchAll(/'([^']+)'/g)].map((item) => item[1])
   assert.equal(items[0], '推荐新手装备')
-  assert.match(items[1], /质保多久/)
-  // 该问句必须能命中后端资料路由：含资料词 + 疑问词，且不含任何强推荐词。
-  const question = items[1]
+  assert.equal(items.length, 4, '首屏只保留四条常见问题')
+  assert.equal(items.some((item) => /质保|保修/.test(item)), false, '质保问题不应出现在首屏')
+  assert.match(app, /agentQuickReplies\.value\.slice\(0, 4\)/)
+  // 推荐出装备后，追问列表里提供「这款装备质保多久？」，点击即带指针追问所推荐产品。
+  assert.match(app, /replies\.push\('帮我按预算筛装备', '这款装备质保多久？', '这几件适合新手吗'\)/)
+  const question = '这款装备质保多久？'
+  // 该问句必须能命中后端资料路由：资料词 + 疑问词 + 指代词，且不含任何强推荐词。
   const recommendWords = ['推荐', '附近', '约球', '组局', '搭子', '球局', '订场', '预订', '预约场地', '买一个', '买一', '买双', '找一', '筛选', '换个', '换一个', '更近', '便宜点', '预算', '有什么好', '有没有场地', '帮我找', '帮我选']
   assert.equal(recommendWords.filter((word) => question.includes(word)).length, 0)
   assert.match(question, /质保|保修/)
   assert.match(question, /多久|吗|多少|怎么/)
-  assert.equal(items.length, 5, 'all five welcome questions should stay visible')
-  assert.match(app, /agentQuickReplies\.value\.slice\(0, 5\)/)
+  assert.match(question, /这款/)
 })
 
 test('knowledge quick questions are sent as free text instead of a controlled business command', () => {
