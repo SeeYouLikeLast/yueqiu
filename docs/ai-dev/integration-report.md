@@ -132,3 +132,21 @@
 5. 检索每问 2~3 次外调（嵌入 + Milvus + 精排）无缓存；PG 未池化（按需建连，单轮两次查询）。
 6. `mvn` 增量编译可能残留 ECJ 错误产物，报 `Unresolved compilation problems` 时先 `mvn clean`。
 4. 本机 JDK 25，项目 `java.version=21`；团队统一前不要引入 22+ 语法。
+
+## 七、2026-12-21 TASK-009 / TASK-010 集成验证
+
+| 任务 | 分支 | 合并 | 验证 |
+|---|---|---|---|
+| TASK-009 质保追问移后 | `feat/agent-warranty-followup` | `93f177d` → `6fc0279`（`--no-ff`，无冲突） | 首页 4 条、推荐装备置顶；推荐出装备后 quickReplies 出现「这款装备质保多久？」；量词指代（这件/这款/…）进入 focus；后端 64、前端 83 vitest + 8 node、build 通过 |
+| TASK-010 顾问子 Agent 范式 | `feat/agent-advisor-subagent` | `d34d3e5` → `a0d2cb5`（`--no-ff`，无冲突） | 全量后端 276 测试通过（新增 4 个测试类 + 图/路由测试）；`_accept_backend.py` 端到端 **Top-1 12/14、Top-3 14/14、0 条无引用**（与旧链路基线一致，#2/#3 仍为跨运动同构 TASK-007）；`advisor-enabled=false` 实例实测回退 `rag_qa/recommend` 正常 |
+
+**TASK-010 端到端实测（真实 qwen-plus + Milvus/PG，非单测）**
+
+- 多轮：`推荐新手装备`（1 张 equipment 卡、quickReplies 含「这款装备质保多久？」）→ 同会话 `这款装备质保多久？` → 日志 `focus=product:1`，检索 `expr=entity_id == "1" and entity_type == "product"`，5 条 citations 全为 EQ-0001，答案带 `[ref-001]` 等。
+- 复合问句：`推荐300以内的羽毛球拍，顺便说下质保多久` → 卡片 `轻羽 5U` + 5 条 citations 全为 EQ-0001（修复前实体未下推时引到 EQ-0012 等别的商品）。
+- 资料问答：`EQ-0003 质保多久` SSE 事件含 `citations` 且 `done.citations` 5 条；`通勤馆几点开门`、`开场前 3 小时退能退多少` 等 12/14 Top-1。
+- 模糊消息：`今天心情不好` / `随便聊聊` → `agent.route.llm intent=chitchat` → 固定话术，未调用任何业务工具。
+- 失败降级：模型未调用 `retrieveKnowledge` 的资料问句由服务端补检索并重答（第 11 条验证）；工具异常返回空结果并如实说明；未发现假引用（输出前清洗未知 `[ref]`）。
+
+**环境备注**：本机 AMap Key 在测试时返回 `INVALID_USER_IP (10005)`（外部 Key 白名单问题），所以场所/约球工具只做了单测与失败降级实测，未做真实高德联调；旧链路使用同一 `PlaceAgentTool`，非本次改动引入。临时服务（8088 顾问实例、8089 回退实例、5173 Vite、Chrome）验证后均已停止。
+

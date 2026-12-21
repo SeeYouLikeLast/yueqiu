@@ -17,7 +17,7 @@
 | TASK-008 | 引用原文预览（点击引用/出处打开全文并定位高亮）+ 首页常见问题重排（推荐装备置顶、补质保问题） | **已完成**（主控直接做，未单开分支） | 主控直接做 | 原项目目录 | `controller/agent/**`、`rag/ParentChunkRepository`、`dto/agent/AgentKnowledgeDocument`、`service/agent/**`、`frontend/src/**` | 无 | 端到端验证：点 `[ref-001]` 打开 KB-GEN-001 并定位 2.1 质保基准；点出处条目打开 EQ-0001 并定位 10.5；首屏顺序「推荐新手装备 → 羽毛球拍质保多久 → …」 | ✅ 已完成 |
 
 | TASK-009 | 质保追问改为推荐装备后的快捷追问；补量词指代进入 focus 锚点 | **已完成并集成**（`fix` 提交 `93f177d`，merge `6fc0279`） | `feat/agent-warranty-followup` | `D:/Program/java/hm/hm-badminton-worktrees/warranty-followup` | `AgentIntentRouter` / `AgentServiceImpl.quickReplies` / `frontend/src/App.vue` / 测试 | 无 | 首屏 4 条且推荐装备置顶；装备推荐后出现「这款装备质保多久？」；指代词进 focus；后端 64、前端 83+8 通过、build 通过 | ✅ 已集成 |
-| TASK-010 | 改为「路由→子 Agent→模型选工具（含 RAG 工具）」范式 | **已完成并集成**（`feat(agent): 顾问子 Agent…`） | `feat/agent-advisor-subagent` | `D:/Program/java/hm/hm-badminton-worktrees/advisor-subagent` | 新增 `service/agent/advisor/**`；改 `AgentGraphWorkflow` / `AgentGraphNodeHandler` / `AgentRouteIntent` / `AgentServiceImpl` / `AgentIntentRouter` / `AgentProperties` / `application.yml`；测试 | TASK-001、TASK-009 | 模型调用 RAG 工具、多轮追问定位、复合问句同时出卡片+引用；`advisor-enabled=false` 回退旧链路；全量 276 测试通过 | ✅ 已集成 |
+| TASK-010 | 改为「路由→子 Agent→模型选工具（含 RAG 工具）」范式 | **已完成并集成**（`d34d3e5` → merge `a0d2cb5`） | `feat/agent-advisor-subagent` | `D:/Program/java/hm/hm-badminton-worktrees/advisor-subagent` | 新增 `service/agent/advisor/**`；改 `AgentGraphWorkflow` / `AgentGraphNodeHandler` / `AgentRouteIntent` / `AgentServiceImpl` / `AgentIntentRouter` / `AgentProperties` / `application.yml`；测试 | TASK-001、TASK-009 | 模型调用 RAG 工具、多轮追问定位、复合问句同时出卡片+引用；`advisor-enabled=false` 回退旧链路；全量 276 测试通过 | ✅ 已集成 |
 图例：🔵 可立即并行　🟡 进行中　⚪ 待定/阻塞　🔴 必须上线前完成
 
 ## 二、并行可行性
