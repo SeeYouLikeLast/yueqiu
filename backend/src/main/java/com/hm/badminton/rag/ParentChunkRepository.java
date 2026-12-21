@@ -57,6 +57,53 @@ public class ParentChunkRepository {
     public record DocumentRef(String docCode, String entityType, String dbEntityId) {
     }
 
+    /** 全文预览用的一节（父块）：chunk_no 升序即原文顺序。 */
+    public record DocumentSection(int chunkNo, String clauseName, List<String> sectionPath, String content) {
+    }
+
+    /** 一份文档的元数据 + 全部节，供「查看原文」弹层按原文顺序渲染。 */
+    public record DocumentContent(String docCode, String title, String entityType,
+                                  String sourceFile, List<DocumentSection> sections) {
+    }
+
+    /**
+     * 按文档编码读取整份文档（元数据 + 按 chunk_no 排序的全部父块）。
+     *
+     * <p>父块就是按章节切出的完整正文，拼起来即整份文档；语料重建后 parent_id 会变，
+     * 但 chunk_no / section_path 保持原文顺序，所以前端定位引用只依赖章节路径，不依赖内部 id。</p>
+     */
+    public DocumentContent findDocument(String docCode) {
+        if (docCode == null || docCode.isBlank()) {
+            return null;
+        }
+        String code = docCode.trim();
+        List<DocumentContent> headers = template().query(
+                "select doc_id, title, entity_type, source_path from rag_documents where doc_id = ?",
+                (rs, rowNum) -> new DocumentContent(
+                        rs.getString("doc_id"),
+                        rs.getString("title"),
+                        rs.getString("entity_type"),
+                        rs.getString("source_path"),
+                        List.of()),
+                code);
+        if (headers.isEmpty()) {
+            return null;
+        }
+        DocumentContent header = headers.getFirst();
+        List<DocumentSection> sections = template().query(
+                "select p.chunk_no, p.clause_name, p.section_path, p.content"
+                        + " from parent_chunks p join rag_documents d on d.id = p.document_id"
+                        + " where d.doc_id = ? order by p.chunk_no",
+                (rs, rowNum) -> new DocumentSection(
+                        rs.getInt("chunk_no"),
+                        rs.getString("clause_name"),
+                        readTextArray(rs, "section_path"),
+                        rs.getString("content")),
+                code);
+        return new DocumentContent(header.docCode(), header.title(), header.entityType(),
+                header.sourceFile(), sections);
+    }
+
     /** 按 parent_id 批量回查父块；查不到的 id 不会出现在返回 Map 里（已被清理的旧子块）。 */
     public Map<String, ParentChunk> findParents(Collection<String> parentIds) {
         if (parentIds == null || parentIds.isEmpty()) {

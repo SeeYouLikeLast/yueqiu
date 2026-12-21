@@ -76,6 +76,13 @@ class AgentIntentRouterTest {
         assertThat(router.route("帮我找今晚气压正常的足球场", null)).isEqualTo(AgentRouteIntent.RECOMMEND);
     }
 
+    /** 首页「试试这样问」新增的资料型问题：必须命中知识检索，不能被当成装备推荐。 */
+    @Test
+    void welcomeQuickQuestionTriggersKnowledgeRetrieval() {
+        assertThat(router.route("羽毛球拍质保多久", null)).isEqualTo(AgentRouteIntent.RAG_QA);
+        assertThat(router.route("推荐新手装备", null)).isEqualTo(AgentRouteIntent.RECOMMEND);
+    }
+
     @Test
     void focusReferenceIsDetectedForFollowUpQuestions() {
         assertThat(router.isFocusReference("这个场地几点关门")).isTrue();
