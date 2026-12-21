@@ -468,8 +468,8 @@ const HEADER_SHOW_ACCUMULATE = 10
 const HEADER_HIDE_ACCUMULATE = 20
 const PLAYER_COUNT_OPTIONS = [2, 3, 4, 5, 6, 8, 10, 12, 16, 20]
 const AGENT_WELCOME_MESSAGE = '你好，我是约个球助手。可以帮你找附近场所、可加入的约球活动，也能按预算推荐装备。'
-// 首屏常见问题：推荐装备置顶，紧跟一条资料型提问（质保多久）用来演示知识检索与引用原文。
-const INITIAL_AGENT_QUICK_REPLIES = ['推荐新手装备', '羽毛球拍质保多久', '今晚附近能打球吗', '帮我找能加入的局', '50 元以内的场地']
+// 首屏常见问题：推荐装备置顶；「质保多久」不放首屏，而是推荐出装备后作为追问出现。
+const INITIAL_AGENT_QUICK_REPLIES = ['推荐新手装备', '今晚附近能打球吗', '帮我找能加入的局', '50 元以内的场地']
 const FALLBACK_AGENT_FOLLOW_UPS = ['再给我 3 个选择', '帮我按距离筛选', '帮我按预算筛选', '这些哪个更适合新手']
 const activeTab = ref<Tab>('home')
 const homeReturnTab = ref<Tab | null>(null)
@@ -615,7 +615,7 @@ const assistantFabPrompt = computed(() => {
 const hasAgentConversation = computed(() => agentMessages.value.some((item) => item.role === 'user'))
 const agentBookingInventory = computed(() => agentVenueBooking.value?.inventories
   .find((item) => item.id === agentVenueBooking.value?.inventoryId) || null)
-const visibleAgentQuickReplies = computed(() => agentThinking.value || agentSportPickerVisible.value ? [] : agentQuickReplies.value.slice(0, 5))
+const visibleAgentQuickReplies = computed(() => agentThinking.value || agentSportPickerVisible.value ? [] : agentQuickReplies.value.slice(0, 4))
 const hasMorePlaces = computed(() => places.value.length < placesTotal.value)
 const hasMoreVenueSales = computed(() => venueSaleItems.value.length < venueSalesTotal.value)
 const hasMoreEquipmentItems = computed(() => products.value.length < productsTotal.value)
@@ -1469,7 +1469,8 @@ function buildAgentFollowUps(cards: AgentCard[] = [], answer = '') {
     replies.push('哪些局现在能加入', '帮我选适合新手的局')
   }
   if (types.has('equipment') || types.has('seckill')) {
-    replies.push('帮我按预算筛装备', '这几件适合新手吗')
+    // 推荐出装备后的第二次对话入口：点击即带「这款」指代追问所选装备的质保，触发 RAG 检索。
+    replies.push('帮我按预算筛装备', '这款装备质保多久？', '这几件适合新手吗')
   }
   if (answer.includes('预算') || answer.includes('价格')) {
     replies.push('帮我换成更便宜的')

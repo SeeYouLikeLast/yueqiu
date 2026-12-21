@@ -1542,9 +1542,11 @@ public class AgentServiceImpl implements IAgentService, AgentGraphNodeHandler {
             if (context.cards().stream()
                     .anyMatch(card -> Boolean.TRUE.equals(card.getMeta().get("budgetExpanded")))) {
                 addQuickReply(replies, "这件适合新手吗");
+                addQuickReply(replies, "这款装备质保多久？");
                 addQuickReply(replies, "看看这件的优缺点");
             } else {
                 addQuickReply(replies, "帮我按预算筛装备");
+                addQuickReply(replies, "这款装备质保多久？");
                 addQuickReply(replies, "这几件适合新手吗");
             }
         }
