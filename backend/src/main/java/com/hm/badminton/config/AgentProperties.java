@@ -30,4 +30,9 @@ public class AgentProperties {
     private boolean requirementModelExtractionEnabled = true;
     private int requirementModelMinLength = 24;
     private double requirementModelMinConfidence = 0.55d;
+    /**
+     * 路由 → 子 Agent → 模型选工具（含 RAG 工具）的新范式开关。
+     * 关闭时回退旧的确定性四路图（CHITCHAT / RAG_QA / HUMAN / RECOMMEND）。
+     */
+    private boolean advisorEnabled = true;
 }

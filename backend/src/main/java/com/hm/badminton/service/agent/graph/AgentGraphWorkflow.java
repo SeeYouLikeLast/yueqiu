@@ -41,6 +41,7 @@ public class AgentGraphWorkflow {
     private static final String BEGIN_TURN = "beginTurn";
     private static final String UNDERSTAND = "understandRequirement";
     private static final String ROUTE = "routeIntent";
+    private static final String ADVISOR_AGENT = "advisorAgent";
     private static final String CHITCHAT = "chitchatAnswer";
     private static final String RAG_RETRIEVE = "retrieveKnowledge";
     private static final String RAG_ANSWER = "answerKnowledge";
@@ -112,6 +113,12 @@ public class AgentGraphWorkflow {
                     .addNode(CHITCHAT, node_async((state, config) -> {
                         handler(config).answerChitchat(run(config));
                         return Map.of();
+                    }))
+                    // 4a'. 顾问子 Agent：模型绑定业务工具与 RAG 工具，自行决定调用顺序并作答。
+                    .addNode(ADVISOR_AGENT, node_async((state, config) -> {
+                        handler(config).advisorAgent(run(config));
+                        return Map.of(AgentGraphState.SELECTED_COUNT,
+                                run(config).getAttributes().getOrDefault(AgentGraphState.SELECTED_COUNT, 0));
                     }))
                     // 4b. 知识问答：先检索证据，再由证据门禁决定能不能回答。
                     .addNode(RAG_RETRIEVE, node_async((state, config) -> {
@@ -190,6 +197,7 @@ public class AgentGraphWorkflow {
                                     .orElse(AgentRouteIntent.RECOMMEND.code())),
                             Map.of(
                                     AgentRouteIntent.CHITCHAT.code(), CHITCHAT,
+                                    AgentRouteIntent.ADVISOR.code(), ADVISOR_AGENT,
                                     AgentRouteIntent.RAG_QA.code(), RAG_RETRIEVE,
                                     AgentRouteIntent.HUMAN.code(), HUMAN,
                                     AgentRouteIntent.RECOMMEND.code(), DISPATCH))
@@ -206,6 +214,7 @@ public class AgentGraphWorkflow {
                     // 四条路径统一收口，落库与响应只有一处。
                     .addEdge(SELECT, PERSIST)
                     .addEdge(CHITCHAT, PERSIST)
+                    .addEdge(ADVISOR_AGENT, PERSIST)
                     .addEdge(RAG_ANSWER, PERSIST)
                     .addEdge(HUMAN, PERSIST)
                     .addEdge(PERSIST, END);
