@@ -93,3 +93,35 @@ SSE 新增事件 `citations`（payload 即上述列表）。前端旧分支会�
 | Milvus | `hbadminton_kb`，127.0.0.1:19530，1024 维 **L2**（原先误写 COSINE，TASK-001 实测索引 metric 为 L2；改度量需重建集合与全量入库，不得只改客户端） |
 | 嵌入模型 | DashScope `text-embedding-v4`（本机无 Ollama，**不要**按旧方案写 Ollama 客户端） |
 | 重建语料 | `python _ingest_rag.py`（全量约 60 秒，`--dry-run` 先验） |
+
+## 七、文档原文预览接口（2026-12-21 新增，只增不改）
+
+前端点击正文里的 `[ref-00x]` 徽标或出处条目时，按 `citation.entityId`（文档编码，如
+`EQ-0001` / `VN-0001` / `AF-01` / `KB-GEN-001`）拉取整份文档，弹层展示全文并定位到
+`citation.sectionPath` 对应章节、高亮 `citation.excerpt` 对应原文。
+
+`GET /agent/knowledge/documents/{docCode}`（只读、允许匿名，与 `/agent/chat` 相同）
+
+响应 `ApiResponse<AgentKnowledgeDocument>`：
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `docCode` | String | 文档编码，与引用 `entityId` 同源 |
+| `title` | String | 文档标题 |
+| `docType` | String | `product` / `venue` / `global`，与引用 `docType` 同口径 |
+| `sourceFile` | String | 语料源文件名（仅展示，不提供 PDF 下载） |
+| `sections[]` | Array | 按 `chunkNo` 升序即原文顺序（PG `parent_chunks` 按 `chunk_no`） |
+| `sections[].chunkNo` | int | 对应 `parent_chunks.chunk_no` |
+| `sections[].clauseName` | String | 章节名（含编号） |
+| `sections[].sectionPath` | List\<String\> | 与引用 `sectionPath` 逐项一致，定位主键 |
+| `sections[].content` | String | 该节完整正文（父块原文，未截断） |
+
+错误码：`400` 编码格式不合法、`404` 未找到该文档、`503` PG 不可用（`code/message` 走统一异常翻译，不暴露堆栈）。
+
+**定位规则（前端 `src/utils/knowledgePreview.ts`）**：
+
+1. 按 `sectionPath` 精确匹配章节；同一路径可能对应多个父块（超长章节续切），再用摘录在这些块里挑出被引用的那一块；
+2. 章节路径对不上（语料重建后标题微调）时，全文里按摘录首次出现位置定位；
+3. 摘录高亮区间由「折叠空白后的摘录」映射回原文下标，摘录被截断时退到前 24/12 字；仍找不到则只高亮章节并提示「未能在全文中定位引用段落」。
+
+**约束**：不改既有 DTO / 图状态键 / 检索接缝；该接口失败只影响预览弹层，不影响对话链路。
