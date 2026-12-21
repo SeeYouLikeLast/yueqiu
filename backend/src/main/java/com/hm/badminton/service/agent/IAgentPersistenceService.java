@@ -1,6 +1,6 @@
 package com.hm.badminton.service.agent;
 
-import com.hm.badminton.dto.agent.AgentCard;
+import com.hm.badminton.dto.agent.AgentChatResponse;
 import com.hm.badminton.dto.agent.AgentChatRequest;
 import com.hm.badminton.dto.agent.AgentConversationView;
 import com.hm.badminton.dto.agent.AgentMessageView;
@@ -14,8 +14,7 @@ public interface IAgentPersistenceService {
     AgentTurnContext beginTurn(Long userId, String anonymousId, AgentChatRequest request);
 
     void completeTurn(AgentTurnContext turn,
-                      String answer,
-                      List<AgentCard> cards,
+                      AgentChatResponse response,
                       AgentRequirement requirement);
 
     List<AgentConversationView> conversations(Long userId, String anonymousId);

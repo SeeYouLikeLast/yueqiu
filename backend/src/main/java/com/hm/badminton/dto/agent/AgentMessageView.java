@@ -12,5 +12,7 @@ public class AgentMessageView {
     private String role;
     private String content;
     private List<AgentCard> cards = new ArrayList<>();
+    private List<AgentKnowledgeCitation> citations = new ArrayList<>();
+    private List<String> quickReplies = new ArrayList<>();
     private LocalDateTime createdAt;
 }

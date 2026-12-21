@@ -2,8 +2,12 @@ package com.hm.badminton;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.hm.badminton.config.AgentProperties;
+import com.hm.badminton.entity.AgentConversation;
+import com.hm.badminton.entity.AgentMessage;
 import com.hm.badminton.dto.agent.AgentCard;
 import com.hm.badminton.dto.agent.AgentChatRequest;
+import com.hm.badminton.dto.agent.AgentChatResponse;
+import com.hm.badminton.dto.agent.AgentKnowledgeCitation;
 import com.hm.badminton.dto.agent.AgentRequirement;
 import com.hm.badminton.dto.agent.AgentTurnContext;
 import com.hm.badminton.mapper.agent.AgentConversationMapper;
@@ -43,12 +47,13 @@ class AgentPersistenceServiceTest {
     private final Map<String, List<String>> lists = new HashMap<>();
     private final Map<String, Map<String, Double>> sortedSets = new HashMap<>();
     private AgentPersistenceService service;
+    private final AgentConversationMapper conversationMapper = mock(AgentConversationMapper.class);
+    private final AgentMessageMapper messageMapper = mock(AgentMessageMapper.class);
+    private final ObjectMapper json = new ObjectMapper().findAndRegisterModules();
 
     @BeforeEach
     @SuppressWarnings("unchecked")
     void setUp() {
-        AgentConversationMapper conversationMapper = mock(AgentConversationMapper.class);
-        AgentMessageMapper messageMapper = mock(AgentMessageMapper.class);
         IdGenerator idGenerator = mock(IdGenerator.class);
         when(idGenerator.nextId()).thenReturn(101L, 102L, 103L, 104L);
 
@@ -113,9 +118,67 @@ class AgentPersistenceServiceTest {
         });
 
         AgentProperties properties = new AgentProperties();
-        ObjectMapper objectMapper = new ObjectMapper().findAndRegisterModules();
         service = new AgentPersistenceService(conversationMapper, messageMapper, idGenerator,
-                objectMapper, redis, properties);
+                json, redis, properties);
+    }
+
+    private static final String DETAILS = """
+            {"cards":[],"citations":[{"refId":"ref-001","entityId":"EQ-0001","excerpt":"18-24 lbs"}],
+             "quickReplies":["看看附近可订的场地","今晚附近能打球吗"]}
+            """;
+
+    private AgentChatResponse response(List<AgentCard> cards) {
+        var citation = new AgentKnowledgeCitation();
+        citation.setRefId("ref-001");
+        citation.setEntityId("EQ-0001");
+        citation.setExcerpt("18-24 lbs");
+        return new AgentChatResponse(11L, "穿线 [ref-001]", cards,
+                List.of("看看附近可订的场地", "今晚附近能打球吗"), true, List.of(citation));
+    }
+
+    @Test
+    void memberRoundTripWithoutCards() {
+        var rows = new ArrayList<AgentMessage>();
+        when(messageMapper.insert(any(AgentMessage.class))).thenAnswer(inv -> {
+            rows.add(inv.getArgument(0));
+            return 1;
+        });
+        when(conversationMapper.selectById(11L)).thenReturn(new AgentConversation().setId(11L).setUserId(7L).setStatus(1));
+        when(messageMapper.selectList(any())).thenReturn(rows);
+        service.completeTurn(new AgentTurnContext(11L, 7L, null), response(List.of()), new AgentRequirement());
+        var message = service.messages(7L, null, 11L).getFirst();
+        assertThat(message.getContent()).isEqualTo("穿线 [ref-001]");
+        assertDetails(message);
+    }
+
+    private void assertDetails(Object message) {
+        var data = json.valueToTree(message);
+        assertThat(data.at("/citations/0/excerpt").asText()).isEqualTo("18-24 lbs");
+        assertThat(data.at("/quickReplies/0").asText()).isEqualTo("看看附近可订的场地");
+        assertThat(data.at("/quickReplies/1").asText()).isEqualTo("今晚附近能打球吗");
+    }
+
+    @Test
+    void guestHistoryRestoresDetailsAndLegacyMessages() {
+        String guest = "guest-session-123456789012345";
+        AgentChatRequest request = new AgentChatRequest();
+        request.setMessage("穿线磅数");
+        var turn = service.beginTurn(0L, guest, request);
+        lists.values().iterator().next().add(DETAILS);
+        var history = service.messages(0L, guest, turn.conversationId());
+        assertThat(history).hasSize(2);
+        assertDetails(history.get(1));
+    }
+
+    @Test
+    void memberHistoryRestoresDetailsAndLegacyCardArrays() {
+        when(conversationMapper.selectById(11L)).thenReturn(new AgentConversation().setId(11L).setUserId(7L).setStatus(1));
+        when(messageMapper.selectList(any())).thenReturn(List.of(
+                new AgentMessage().setCardsJson("[{\"cardId\":\"old\"}]"),
+                new AgentMessage().setCardsJson(DETAILS)));
+        var history = service.messages(7L, null, 11L);
+        assertThat(history.get(0).getCards().getFirst().getCardId()).isEqualTo("old");
+        assertDetails(history.get(1));
     }
 
     @Test
@@ -129,7 +192,8 @@ class AgentPersistenceServiceTest {
         requirement.setSportCodes(List.of("badminton"));
         AgentCard card = new AgentCard();
         card.setCardId("place:1");
-        service.completeTurn(turn, "找到了一个场所", List.of(card), requirement);
+        service.completeTurn(turn, response(List.of(card)), requirement);
+        assertDetails(service.messages(0L, anonymousId, turn.conversationId()).get(1));
 
         assertThat(turn.anonymous()).isTrue();
         assertThat(turn.conversationId()).isNegative();
