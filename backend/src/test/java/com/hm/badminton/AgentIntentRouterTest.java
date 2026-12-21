@@ -95,6 +95,18 @@ class AgentIntentRouterTest {
         assertThat(router.isFocusReference("帮我找今晚的场地")).isFalse();
     }
 
+    /** 顾问模式的路由信号：业务相关消息直接进子 Agent，无业务信号的模糊消息才交模型兜底。 */
+    @Test
+    void businessSignalSeparatesAdvisorRequestsFromAmbiguousChat() {
+        assertThat(router.hasBusinessSignal("推荐新手装备", null)).isTrue();
+        assertThat(router.hasBusinessSignal("今晚附近能打球吗", null)).isTrue();
+        assertThat(router.hasBusinessSignal("这款装备质保多久？", null)).isTrue();
+        assertThat(router.hasBusinessSignal("今晚有什么球局", null)).isTrue();
+        assertThat(router.hasBusinessSignal("随便聊聊", null)).isFalse();
+        assertThat(router.hasBusinessSignal("今天天气不错", null)).isFalse();
+        assertThat(router.hasBusinessSignal("在吗", null)).isFalse();
+    }
+
     @Test
     void focusReferenceIsDetectedForFollowUpQuestions() {
         assertThat(router.isFocusReference("这个场地几点关门")).isTrue();

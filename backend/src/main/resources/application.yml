@@ -102,6 +102,8 @@ hm:
     rate-limit-per-minute: 10
     tool-timeout-seconds: 5
     tool-threads: 6
+    # 路由→子Agent→模型选工具（含 RAG 工具）；false 回退旧四路确定性链路。
+    advisor-enabled: ${AI_AGENT_ADVISOR_ENABLED:true}
     # 游客历史按浏览器匿名 Cookie 隔离，只保存在 Redis，过期后自动清理。
     anonymous-history-ttl-days: 7
     anonymous-max-conversations: 30

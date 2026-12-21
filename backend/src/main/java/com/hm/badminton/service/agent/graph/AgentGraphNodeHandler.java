@@ -26,6 +26,9 @@ public interface AgentGraphNodeHandler {
     /** 知识问答路径：证据门禁 + 带 [ref-00x] 作答。 */
     void answerKnowledge(AgentGraphRunContext run);
 
+    /** 顾问子 Agent：模型绑定工具（业务工具 + RAG 工具）自行选择调用，产出答案/卡片/引用。 */
+    void advisorAgent(AgentGraphRunContext run);
+
     /** 推荐路径：向 SSE 推送接下来要查哪些业务分支。 */
     void dispatchTools(AgentGraphRunContext run);
 

@@ -125,3 +125,35 @@ SSE 新增事件 `citations`（payload 即上述列表）。前端旧分支会�
 3. 摘录高亮区间由「折叠空白后的摘录」映射回原文下标，摘录被截断时退到前 24/12 字；仍找不到则只高亮章节并提示「未能在全文中定位引用段落」。
 
 **约束**：不改既有 DTO / 图状态键 / 检索接缝；该接口失败只影响预览弹层，不影响对话链路。
+
+## 八、顾问子 Agent 与工具契约（TASK-010，2026-12-21）
+
+**路由与开关**
+
+- `AgentRouteIntent` 新增 `ADVISOR("advisor")`（不动既有四值）。
+- `AgentProperties.advisorEnabled`（`hm.agent.advisor-enabled`，环境变量 `AI_AGENT_ADVISOR_ENABLED`，默认 `true`）。
+  `false` 或 ChatClient 不可用时回退旧四路确定性图（`CHITCHAT / RAG_QA / HUMAN / RECOMMEND`）与旧推荐链路。
+- 顾问模式下路由 = 人工/寒暄硬规则优先 → 有业务信号（推荐词/资料词/指代/focus/领域名词/BOOKING_RULES）
+  直接 `ADVISOR` → 其余模糊消息交 `AgentLlmIntentRouter`（模型 JSON `advisor|chitchat|human`，失败落 `ADVISOR`）。
+- `AgentGraphNodeHandler` 新增 `advisorAgent(run)`；`AgentGraphWorkflow` 新增节点 `advisorAgent`
+  与条件边 `ADVISOR → advisorAgent → persistAnswer`。`persistAnswer` / 响应契约 / 状态键语义不变。
+
+**工具清单（Spring AI `@Tool`，模型自行决定是否/顺序调用；均通过 `ToolContext` 的 `advisorTurn` 取收集器）**
+
+| 工具名 | 参数（除 ToolContext 外） | 行为 |
+|---|---|---|
+| `retrieveKnowledge` | `query`（必填）, `entityType`?, `entityId`? | 调用 `IAgentKnowledgeRetriever`（Milvus+PG 精排）；沿用 `knowledge-min-score` 证据门禁 / topK / 6 位编号引用；`ToolContext` 里的 `advisorTurn` 负责全局 ref 编号、去重与 SSE `citations` 事件。模型改写 query 非原话子串时丢弃，改用用户原话；指代轮/同轮单卡时自动补 focus 或卡片实体 |
+| `searchNearbyPlaces` | `sportCode`?, `radiusMeters`? | 复用 `PlaceAgentTool.searchNearbyPlaces` + `AgentSearchRadiusPolicy` 半径扩展，返回前 2 个场所并绑定各自 `placeRank` 的真实团购（`VenueProductAgentTool`），卡片带 `placeId` 上下文 |
+| `searchJoinableActivities` | `sportCode`?, `placeId`? | 复用 `ActivityAgentTool.searchJoinableActivitiesAtPlace`，场地级无结果时回退同城 `searchJoinableActivities` 并标 `placeBinding=city` |
+| `searchEquipment` | `sportCode`?, `keyword`?, `maxPrice`? | 复用 `EquipmentAgentTool.searchEquipment` / `searchClosestAboveBudget`（超预算兜底） / `searchSeckillEquipment`（仅显式秒杀/特价/抢购/便宜） |
+| `queryPlatformBookingRules` | 无 | 原样返回 `BookingRuleAgentTool.queryPlatformBookingRules()` 文本 |
+
+**收集与护栏（`AdvisorTurn` / `AgentAdvisorService`）**
+
+- 工具返回给模型的是卡片摘要 JSON（`cardId/type/title/price/id/facts`）与引用摘要（`refId/entity*/docTitle/sectionPath/excerpt`），
+  不是原始 DB 行；卡片与引用同时登记到本轮收集器，最终只由 `persistAnswer` 统一落库与响应。
+- 单轮最多回传 6 张卡片、8 条引用；`refId` 在整轮内连续编号（多次工具调用不重置）。
+- 模型漏调 `retrieveKnowledge` 但消息命中资料诉求（含已查到卡片时的明确资料词）时，服务端直接调用同一
+  RAG 工具补检索，并用证据门禁提示词重答（复用旧 `KNOWLEDGE_SYSTEM_PROMPT` 口径）。
+- 输出前清洗本轮 `citations` 中不存在的 `[ref-xxx]` 标记；`token` 固定预算仍为 `spring.ai.dashscope.chat.options.max-tokens=1200`。
+- SSE：`stage` 进度与 `citations` 事件仍经 `AgentGraphRunContext.emit` 下发；`done` 结构不变。

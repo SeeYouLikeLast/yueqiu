@@ -69,6 +69,29 @@ class AgentGraphWorkflowTest {
         }
     }
 
+    @Test
+    void shouldRouteAdvisorIntentToSubAgentThenPersist() {
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+        try {
+            AgentGraphWorkflow workflow = new AgentGraphWorkflow(executor);
+            RecordingHandler handler = new RecordingHandler(new CountDownLatch(0), AgentRouteIntent.ADVISOR);
+            AgentChatRequest request = new AgentChatRequest();
+            request.setMessage("推荐新手装备，顺便说下质保多久");
+            AgentGraphRunContext run = new AgentGraphRunContext(request, "127.0.0.1", "guest-test-id-1234567890", null, ignored -> {
+            });
+
+            AgentChatResponse response = workflow.execute(handler, run);
+
+            assertThat(handler.advisorInvoked).isTrue();
+            assertThat(handler.mergedCount).isZero();
+            assertThat(response.getAnswer()).isEqualTo("顾问回答");
+            assertThat(response.getCards()).extracting(AgentCard::getCardId)
+                    .containsExactly("place:1", "equipment:1");
+        } finally {
+            executor.shutdownNow();
+        }
+    }
+
     private static final class RecordingHandler implements AgentGraphNodeHandler {
 
         private final CountDownLatch branches;
@@ -76,6 +99,7 @@ class AgentGraphWorkflowTest {
         private final List<String> activityPlaceIds = new ArrayList<>();
         private int mergedCount;
         private boolean queriedBranches;
+        private boolean advisorInvoked;
 
         private RecordingHandler(CountDownLatch branches, AgentRouteIntent intent) {
             this.branches = branches;
@@ -116,6 +140,14 @@ class AgentGraphWorkflowTest {
         @Override
         public void answerKnowledge(AgentGraphRunContext run) {
             run.put("decisionAnswer", "资料里没有写明");
+        }
+
+        @Override
+        public void advisorAgent(AgentGraphRunContext run) {
+            advisorInvoked = true;
+            run.put("mergedCards", List.of(card("place:1"), card("equipment:1")));
+            run.put("decisionAnswer", "顾问回答");
+            run.put(AgentGraphState.SELECTED_COUNT, 2);
         }
 
         @Override

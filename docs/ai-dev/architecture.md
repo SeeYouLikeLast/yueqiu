@@ -21,6 +21,9 @@ controller  →  service(.impl)  →  mapper  →  MySQL
 service/agent/
   graph/        AgentGraphWorkflow（拓扑）, AgentGraphState（状态键）,
                 AgentGraphNodeHandler（节点接口）, AgentRouteIntent（四路枚举）
+  advisor/      AgentAdvisorService（顾问子 Agent）, AgentKnowledgeTool（RAG 工具）,
+                AdvisorBusinessTools（业务工具）, AdvisorTurn（卡片/引用收集）,
+                AgentLlmIntentRouter（路由模型兜底）
   impl/         AgentServiceImpl（节点实现）, AgentIntentRouter（规则分流）,
                 AgentRequirementService（需求抽取与继承）, AgentRagService
   tools/        PlaceAgentTool / VenueProductAgentTool / ActivityAgentTool /
@@ -36,14 +39,13 @@ service/agent/
 
 ```
 beginTurn → understandRequirement → routeIntent ─┬→ chitchatAnswer ───────────┐
-                                                  ├→ retrieveKnowledge → answerKnowledge
                                                   ├→ humanHandoff ─────────────┤
-                                                  └→ dispatchTools             │
-                                                       ├→ queryPlacesAndProducts ┐
-                                                       └→ queryEquipment         ┴→ joinToolBranches
-                                                            → queryActivities → mergeCandidates
-                                                            → enrichKnowledge → scoreCandidates
-                                                            → selectCandidates ─┤
+                                                  ├→ advisorAgent（默认，模型选工具：RAG/场所/约球/装备/规则）
+                                                  └→ [advisor-enabled=false 回退旧确定性链路]
+                                                       retrieveKnowledge → answerKnowledge
+                                                       dispatchTools → queryPlacesAndProducts ∥ queryEquipment
+                                                       → joinToolBranches → queryActivities → mergeCandidates
+                                                       → enrichKnowledge → scoreCandidates → selectCandidates
                                                                                 ↓
                                                                      persistAnswer → END
 ```

@@ -14,7 +14,9 @@ public enum AgentRouteIntent {
     RAG_QA("rag_qa"),
     /** 投诉、纠纷、明确要求人工，交给人工通道。 */
     HUMAN("human"),
-    /** 推荐场所 / 约球 / 装备，走原有的查询-合并-打分-选择链路。 */
+    /** 顾问子 Agent：模型绑定工具（含 RAG 检索），在本轮自行选工具作答（安心保范式）。 */
+    ADVISOR("advisor"),
+    /** 推荐场所 / 约球 / 装备，走原有的查询-合并-打分-选择链路（advisor-enabled=false 时回退）。 */
     RECOMMEND("recommend");
 
     private final String code;

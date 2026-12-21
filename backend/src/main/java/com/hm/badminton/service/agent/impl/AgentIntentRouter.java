@@ -68,6 +68,12 @@ public class AgentIntentRouter {
             "这个|这件|这款|这套|这把|这支|这双|这顶|这台|这包|那个|那件|那款|那双"
                     + "|该场地|该场馆|该商品|它|这家|那家|刚才(说|提|推荐)的|上面(说|提)的|前面(说|提)的");
 
+    /** 业务领域名词：顾问模式下规则凭它直接判「有业务信号」，避免每条消息都多调一次路由模型。 */
+    private static final Pattern BUSINESS_HINT_PATTERN = Pattern.compile(
+            "场地|场馆|球场|球馆|打球|羽毛|乒乓|足球|篮球|网球|排球|装备|球拍|球鞋|拍子|约球|约局|球局|组局"
+                    + "|订场|预订|预约|价格|收费|多少钱|费用|教练|私教|团购|退款|改期|营业|规则|条款|质保|保修"
+                    + "|售后|维修|开胶|脱胶|断框|断裂|磅数|气压|尺码|规格|参数|优惠|预算|秒杀|特价");
+
     /** 整句寒暄：必须整句匹配，避免「你好，今晚附近有场地吗」被判成闲聊。 */
     private static final List<Pattern> SMALL_TALK_PATTERNS = List.of(
             Pattern.compile("^(你|您)?好(呀|啊|哦|哈|哇)?$"),
@@ -165,6 +171,29 @@ public class AgentIntentRouter {
             return false;
         }
         return containsAny(text, KNOWLEDGE_KEYWORDS);
+    }
+
+    /**
+     * 顾问模式下规则能否有把握地把本轮交给子 Agent。
+     *
+     * <p>命中任意推荐词、资料词、指代上一轮实体或业务领域名词就算有业务信号；
+     * 没有信号的消息才交给 {@code AgentLlmIntentRouter} 兜底判定，规则本身不做猜测。</p>
+     */
+    public boolean hasBusinessSignal(String message, AgentRequirement requirement) {
+        if (message == null || message.isBlank()) {
+            return false;
+        }
+        if (requirement != null && requirement.getIntents() != null
+                && requirement.getIntents().contains("BOOKING_RULES")) {
+            return true;
+        }
+        if (containsAny(message, RECOMMEND_KEYWORDS) || containsAny(message, KNOWLEDGE_KEYWORDS)) {
+            return true;
+        }
+        if (isFocusReference(message)) {
+            return true;
+        }
+        return BUSINESS_HINT_PATTERN.matcher(message).find();
     }
 
     private static boolean isGreeting(String message) {

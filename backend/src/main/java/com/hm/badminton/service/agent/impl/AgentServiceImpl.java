@@ -22,6 +22,8 @@ import com.hm.badminton.service.agent.IAgentRagService;
 import com.hm.badminton.service.agent.IAgentService;
 import com.hm.badminton.service.agent.IAgentPersistenceService;
 import com.hm.badminton.service.agent.IAgentRequirementService;
+import com.hm.badminton.service.agent.advisor.AgentAdvisorService;
+import com.hm.badminton.service.agent.advisor.AgentLlmIntentRouter;
 import com.hm.badminton.service.agent.graph.AgentGraphNodeHandler;
 import com.hm.badminton.service.agent.graph.AgentGraphProgress;
 import com.hm.badminton.service.agent.graph.AgentGraphRunContext;
@@ -158,6 +160,10 @@ public class AgentServiceImpl implements IAgentService, AgentGraphNodeHandler {
     private final AgentRecommendationScorer recommendationScorer;
     private final AgentGraphWorkflow agentGraphWorkflow;
     private final AgentIntentRouter intentRouter;
+    /** 顾问子 Agent：模型绑定业务工具与 RAG 工具（安心保范式）。 */
+    private final AgentAdvisorService advisorService;
+    /** 路由模型兜底：只处理规则没有业务信号、也非人工/寒暄的模糊消息。 */
+    private final AgentLlmIntentRouter llmIntentRouter;
     /** 知识检索器是可替换接缝：Milvus/PG 侧实现就绪后自动生效，缺失时走降级。 */
     private final ObjectProvider<IAgentKnowledgeRetriever> knowledgeRetrieverProvider;
 
@@ -177,6 +183,8 @@ public class AgentServiceImpl implements IAgentService, AgentGraphNodeHandler {
                             AgentRecommendationScorer recommendationScorer,
                             AgentGraphWorkflow agentGraphWorkflow,
                             AgentIntentRouter intentRouter,
+                            AgentAdvisorService advisorService,
+                            AgentLlmIntentRouter llmIntentRouter,
                             ObjectProvider<IAgentKnowledgeRetriever> knowledgeRetrieverProvider) {
         this.agentProperties = agentProperties;
         this.chatClientBuilderProvider = chatClientBuilderProvider;
@@ -194,6 +202,8 @@ public class AgentServiceImpl implements IAgentService, AgentGraphNodeHandler {
         this.recommendationScorer = recommendationScorer;
         this.agentGraphWorkflow = agentGraphWorkflow;
         this.intentRouter = intentRouter;
+        this.advisorService = advisorService;
+        this.llmIntentRouter = llmIntentRouter;
         this.knowledgeRetrieverProvider = knowledgeRetrieverProvider;
     }
 
@@ -284,20 +294,28 @@ public class AgentServiceImpl implements IAgentService, AgentGraphNodeHandler {
     }
 
     /**
-     * 分流节点：闲聊 / 知识问答 / 人工 / 推荐。
+     * 分流节点：人工 / 寒暄 / 顾问子 Agent（兼容旧四路）。
      *
-     * <p>路由是确定性规则，模型不参与链路选择。只有用户用「这个场地」「那家店」指代
-     * 上一轮实体时，才把持久化的 focus 锚点带进本轮，供检索按实体过滤。</p>
+     * <p>advisor-enabled=true 且模型可用时用「规则优先 + 模型兜底」：人工、寒暄仍由确定性
+     * 规则判定；带业务信号的请求直接交给顾问子 Agent（模型自行选工具，含 RAG 工具）；只有
+     * 规则没把握的模糊消息才由 {@link AgentLlmIntentRouter} 兜底判一次。关闭开关或模型不可用时
+     * 回退旧四路确定性图（CHITCHAT / RAG_QA / HUMAN / RECOMMEND）。</p>
      */
     @Override
     public AgentRouteIntent routeIntent(AgentGraphRunContext run) {
         AgentRequirement requirement = run.require(RUN_REQUIREMENT, AgentRequirement.class);
         String message = run.getRequest().getMessage();
-        AgentRouteIntent intent = intentRouter.route(message, requirement);
-        // 一键回退：关掉 AI_KNOWLEDGE_RAG_ENABLED 时，资料型问题回到改造前的推荐链路，
-        // 保证任何阶段出问题都能用一行配置退回旧行为。
-        if (intent == AgentRouteIntent.RAG_QA && !agentProperties.isKnowledgeRagEnabled()) {
-            intent = AgentRouteIntent.RECOMMEND;
+        boolean advisorAvailable = agentProperties.isAdvisorEnabled() && safeChatClientBuilder() != null;
+        AgentRouteIntent intent;
+        if (advisorAvailable) {
+            intent = advisorRoute(message, requirement);
+        } else {
+            intent = intentRouter.route(message, requirement);
+            // 一键回退：关掉 AI_KNOWLEDGE_RAG_ENABLED 时，资料型问题回到改造前的推荐链路，
+            // 保证任何阶段出问题都能用一行配置退回旧行为。
+            if (intent == AgentRouteIntent.RAG_QA && !agentProperties.isKnowledgeRagEnabled()) {
+                intent = AgentRouteIntent.RECOMMEND;
+            }
         }
         if (intentRouter.isFocusReference(message) && notBlank(requirement.getFocusEntityId())) {
             run.put(AgentGraphState.FOCUS_ENTITY_TYPE, requirement.getFocusEntityType());
@@ -305,10 +323,53 @@ public class AgentServiceImpl implements IAgentService, AgentGraphNodeHandler {
             run.put(AgentGraphState.FOCUS_ENTITY_LABEL, requirement.getFocusEntityLabel());
         }
         run.put(AgentGraphState.INTENT, intent);
-        log.info("agent.route requestId={} intent={} focus={}:{}",
-                run.getRequestId(), intent.code(),
+        log.info("agent.route requestId={} intent={} advisorAvailable={} focus={}:{}",
+                run.getRequestId(), intent.code(), advisorAvailable,
                 requirement.getFocusEntityType(), requirement.getFocusEntityId());
         return intent;
+    }
+
+    /** 顾问模式路由：人工/寒暄硬规则优先，带业务信号直接进子 Agent，模糊消息交模型兜底。 */
+    private AgentRouteIntent advisorRoute(String message, AgentRequirement requirement) {
+        if (AgentIntentRouter.isHumanRequest(message)) {
+            return AgentRouteIntent.HUMAN;
+        }
+        if (AgentIntentRouter.isSmallTalk(message)) {
+            return AgentRouteIntent.CHITCHAT;
+        }
+        if (intentRouter.hasBusinessSignal(message, requirement)) {
+            return AgentRouteIntent.ADVISOR;
+        }
+        AgentRouteIntent guessed = llmIntentRouter.classify(message);
+        return guessed == null ? AgentRouteIntent.ADVISOR : guessed;
+    }
+
+    /**
+     * 顾问子 Agent 节点：模型绑定业务工具与 RAG 工具，自行决定调用顺序与参数。
+     *
+     * <p>工具产出的卡片、引用与进度通过 {@code AdvisorTurn} 回写到本轮；这里只把结果归一进
+     * 图状态，随后仍走统一的 {@code persistAnswer} 落库、写锚点与生成快捷追问。</p>
+     */
+    @Override
+    public void advisorAgent(AgentGraphRunContext run) {
+        AgentContext context = run.require(RUN_CONTEXT, AgentContext.class);
+        AgentRequirement requirement = context.requirement();
+        String message = run.getRequest().getMessage();
+        AgentAdvisorService.AdvisorOutcome outcome = advisorService.advise(
+                run, requirement, context.city(), context.lng(), context.lat(), context.sportCodes(),
+                intentRouter.isFocusReference(message),
+                stringAttribute(run, AgentGraphState.FOCUS_ENTITY_TYPE),
+                stringAttribute(run, AgentGraphState.FOCUS_ENTITY_ID),
+                stringAttribute(run, AgentGraphState.FOCUS_ENTITY_LABEL));
+        List<AgentCard> cards = outcome.cards() == null ? List.of() : outcome.cards();
+        List<AgentKnowledgeCitation> citations = outcome.citations() == null ? List.of() : outcome.citations();
+        run.put(RUN_CONTEXT, context.withCards(cards));
+        run.put(RUN_DECISION, new AgentDecisionResult(outcome.answer(), cards));
+        run.put(RUN_MODEL_ENABLED, safeChatClientBuilder() != null);
+        run.put(AgentGraphState.SELECTED_COUNT, cards.size());
+        run.put(AgentGraphState.CITATIONS, citations);
+        run.put(AgentGraphState.RAG_HIT_COUNT, citations.size());
+        run.put(AgentGraphState.RAG_EVIDENCE_COUNT, 0);
     }
 
     /** 闲聊路径：固定话术，不查库、不调模型，避免闲聊触发一轮无意义的业务查询。 */
@@ -1521,8 +1582,11 @@ public class AgentServiceImpl implements IAgentService, AgentGraphNodeHandler {
     }
 
     private List<String> quickReplies(AgentContext context, AgentRouteIntent intent) {
-        // 非推荐路径没有卡片，按意图给能直接执行的下一步，而不是沿用卡片相关的追问。
-        if (intent != AgentRouteIntent.RECOMMEND) {
+        // 非推荐/顾问路径没有卡片，按意图给能直接执行的下一步，而不是沿用卡片相关的追问。
+        if (intent != AgentRouteIntent.RECOMMEND && intent != AgentRouteIntent.ADVISOR) {
+            return intentQuickReplies(intent);
+        }
+        if (intent == AgentRouteIntent.ADVISOR && context.cards().isEmpty()) {
             return intentQuickReplies(intent);
         }
         List<String> replies = new ArrayList<>();
@@ -1583,6 +1647,7 @@ public class AgentServiceImpl implements IAgentService, AgentGraphNodeHandler {
         return switch (intent) {
             case CHITCHAT -> List.of("帮我找今晚附近的场地", "看看今晚有哪些约球局");
             case RAG_QA -> List.of("看看附近可订的场地", "今晚附近能打球吗");
+            case ADVISOR -> List.of("看看附近可订的场地", "今晚附近能打球吗");
             case HUMAN -> List.of("先帮我找场地", "查看预约规则");
             case RECOMMEND -> List.of();
         };
