@@ -61,11 +61,35 @@ class ActivityAgentToolTest {
         assertThat(tomorrowCards).isEmpty();
     }
 
-    private void mockActivities(SportActivity activity) {
+    @Test
+    void placeScopedQueryOnlyReturnsActivitiesCreatedAtThatPlace() {
+        LocalDate today = LocalDate.now();
+        mockActivities(
+                activity(today, "不限").setId(1L).setPlaceId("B0FF-PLACE-A").setVenueName("甲羽毛球馆"),
+                activity(today, "不限").setId(2L).setPlaceId("B0FF-PLACE-B").setVenueName("乙羽毛球馆"));
+
+        List<AgentCard> atFirstPlace = tool.searchJoinableActivitiesAtPlace(
+                "badminton", "西安市", "不限",
+                today, null, null, 99L, "B0FF-PLACE-A");
+
+        assertThat(atFirstPlace).hasSize(1);
+        assertThat(atFirstPlace.getFirst().getMeta())
+                .containsEntry("placeId", "B0FF-PLACE-A")
+                .containsEntry("placeBinding", "exact");
+    }
+
+    @Test
+    void placeScopedQueryWithoutPlaceIdReturnsNothingToAvoidFakeBinding() {
+        assertThat(tool.searchJoinableActivitiesAtPlace(
+                "badminton", "西安市", "不限", null, null, null, 99L, ""))
+                .isEmpty();
+    }
+
+    private void mockActivities(SportActivity... activities) {
         when(socialService.activities(
                 eq("badminton"), eq("西安市"), isNull(), isNull(),
                 eq("others"), anyInt(), anyInt()))
-                .thenReturn(new PageResult<>(List.of(activity), 1, 1, 50));
+                .thenReturn(new PageResult<>(List.of(activities), activities.length, 1, 50));
     }
 
     private SportActivity activity(LocalDate date, String levelRequired) {

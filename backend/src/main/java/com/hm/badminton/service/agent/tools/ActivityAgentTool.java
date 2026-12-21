@@ -36,6 +36,44 @@ public class ActivityAgentTool {
                                                     LocalTime startTime,
                                                     LocalTime endTime,
                                                     Long excludeUserId) {
+        return search(sportCode, city, level, targetDate, startTime, endTime, excludeUserId, null);
+    }
+
+    /**
+     * 只返回发生在指定场地（高德 POI）的活动。
+     *
+     * <p>用户问「这个场地有人发起约球吗」时，必须先有场地再按场地扇出查询；
+     * 活动创建时把 POI id 写进 place_id，这里按它精确匹配，不做同名场馆的模糊匹配，
+     * 避免把「XX体育馆」的活动挂到另一个同名的场地上。</p>
+     *
+     * <p>不加 {@code @Tool}：这是图内部的确定性调用，不交给模型自由选择。</p>
+     */
+    public List<AgentCard> searchJoinableActivitiesAtPlace(String sportCode,
+                                                           String city,
+                                                           String level,
+                                                           LocalDate targetDate,
+                                                           LocalTime startTime,
+                                                           LocalTime endTime,
+                                                           Long excludeUserId,
+                                                           String placeId) {
+        if (placeId == null || placeId.isBlank()) {
+            return List.of();
+        }
+        List<AgentCard> cards = search(sportCode, city, level, targetDate, startTime, endTime, excludeUserId, placeId);
+        for (AgentCard card : cards) {
+            card.getMeta().put("placeBinding", "exact");
+        }
+        return cards;
+    }
+
+    private List<AgentCard> search(String sportCode,
+                                   String city,
+                                   String level,
+                                   LocalDate targetDate,
+                                   LocalTime startTime,
+                                   LocalTime endTime,
+                                   Long excludeUserId,
+                                   String requiredPlaceId) {
         // 先取同城、同运动的有效活动，再在工具层做“等级兼容”和“时段重叠”判断。
         // SQL 等值查询无法表达“中级用户可以参加初级以上活动”，也不能把“不限”当成无筛选。
         PageResult<SportActivity> page = socialService.activities(
@@ -49,6 +87,9 @@ public class ActivityAgentTool {
         List<AgentCard> cards = new ArrayList<>();
         for (SportActivity activity : page.getRecords()) {
             if (excludeUserId != null && excludeUserId.equals(activity.getCreatorId())) {
+                continue;
+            }
+            if (requiredPlaceId != null && !requiredPlaceId.equals(activity.getPlaceId())) {
                 continue;
             }
             if (activity.getCurrentPlayers() != null && activity.getMaxPlayers() != null
@@ -71,6 +112,9 @@ public class ActivityAgentTool {
             meta.put("id", activity.getId());
             meta.put("sportCode", activity.getSportCode());
             meta.put("venueName", activity.getVenueName());
+            meta.put("venueId", activity.getVenueId());
+            // placeId 是高德 POI id，和场所卡片的 action.id 同源，前端和图里都用它做场地归属判断。
+            meta.put("placeId", activity.getPlaceId());
             meta.put("startTime", activity.getStartTime());
             meta.put("endTime", activity.getEndTime());
             meta.put("available", vacancy(activity) > 0);

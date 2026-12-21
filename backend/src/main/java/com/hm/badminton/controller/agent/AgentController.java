@@ -4,7 +4,9 @@ import com.hm.badminton.common.ApiResponse;
 import com.hm.badminton.dto.agent.AgentChatRequest;
 import com.hm.badminton.dto.agent.AgentChatResponse;
 import com.hm.badminton.dto.agent.AgentConversationView;
+import com.hm.badminton.dto.agent.AgentKnowledgeDocument;
 import com.hm.badminton.dto.agent.AgentMessageView;
+import com.hm.badminton.service.agent.IAgentKnowledgeDocumentService;
 import com.hm.badminton.service.agent.IAgentService;
 import com.hm.badminton.service.agent.impl.AgentAnonymousSessionResolver;
 import com.hm.badminton.utils.UserContext;
@@ -30,13 +32,16 @@ import java.util.Map;
 public class AgentController {
 
     private final IAgentService agentService;
+    private final IAgentKnowledgeDocumentService knowledgeDocumentService;
     private final UserContext userContext;
     private final AgentAnonymousSessionResolver anonymousSessionResolver;
 
     public AgentController(IAgentService agentService,
+                           IAgentKnowledgeDocumentService knowledgeDocumentService,
                            UserContext userContext,
                            AgentAnonymousSessionResolver anonymousSessionResolver) {
         this.agentService = agentService;
+        this.knowledgeDocumentService = knowledgeDocumentService;
         this.userContext = userContext;
         this.anonymousSessionResolver = anonymousSessionResolver;
     }
@@ -44,6 +49,17 @@ public class AgentController {
     @GetMapping("/status")
     public ApiResponse<Map<String, Boolean>> status() {
         return ApiResponse.ok(Map.of("aiEnabled", agentService.aiEnabled()));
+    }
+
+    /**
+     * 引用原文预览：按文档编码返回整份文档（元数据 + 按原文顺序的全部章节）。
+     *
+     * <p>只读公开接口，与聊天一样允许匿名访问：引用来源本来就展示给用户看，
+     * 弹层只是把全文摊开并定位到引用章节，不引入额外权限。</p>
+     */
+    @GetMapping("/knowledge/documents/{docCode}")
+    public ApiResponse<AgentKnowledgeDocument> knowledgeDocument(@PathVariable String docCode) {
+        return ApiResponse.ok(knowledgeDocumentService.getDocument(docCode));
     }
 
     @PostMapping("/chat")

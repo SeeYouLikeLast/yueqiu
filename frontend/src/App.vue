@@ -6,8 +6,10 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import {
   Activity,
+  BookOpen,
   Bot,
   Camera,
+  ChevronDown,
   ChevronLeft,
   ClipboardList,
   CreditCard,
@@ -40,6 +42,7 @@ import { locateWithAmapFirst, type PreciseLocation } from './api/amapGeolocation
 import { seckillApi, type SeckillActivity as SeckillV2Activity, type SeckillType } from './api/seckill'
 import { useSeckillCheckout } from './composables/useSeckillCheckout'
 import SeckillCashierModal from './components/SeckillCashierModal.vue'
+import AgentKnowledgeDocumentModal from './components/AgentKnowledgeDocumentModal.vue'
 
 type Tab = 'home' | 'seckill' | 'social' | 'equipment' | 'profile' | 'assistant'
 type VenueSaleType = '' | 'TIME_PACKAGE' | 'COURT_SLOT' | 'COACH_LESSON'
@@ -366,11 +369,28 @@ type AgentCard = {
   meta?: Record<string, unknown>
 }
 
+// 知识型回答的「出处」条目。字段与后端 AgentKnowledgeCitation 一一对应且已冻结，
+// 前端只读不改名；后端升级字段前先改契约文档。
+type AgentKnowledgeCitation = {
+  refId: string
+  entityType: string
+  entityId: string
+  docTitle: string
+  docType: string
+  sectionPath: string[]
+  excerpt: string
+  score: number
+  sourceFile: string
+  pageNo: number | null
+}
+
 type AgentMessage = {
   id: string
   role: 'user' | 'assistant'
   content: string
   cards?: AgentCard[]
+  // 可选：历史接口尚未返回 citations，缺失时必须照旧渲染，不能出现空区块。
+  citations?: AgentKnowledgeCitation[]
 }
 
 type AgentConversation = {
@@ -385,6 +405,8 @@ type AgentMessageRecord = {
   role: string
   content: string
   cards?: AgentCard[]
+  // 历史回放允许没有出处（老会话没存），因此这里必须是可选字段。
+  citations?: AgentKnowledgeCitation[]
   createdAt?: string
 }
 
@@ -394,6 +416,7 @@ type AgentChatResponse = {
   cards: AgentCard[]
   quickReplies: string[]
   aiEnabled: boolean
+  citations: AgentKnowledgeCitation[]
 }
 
 type AgentStatus = {
@@ -445,7 +468,8 @@ const HEADER_SHOW_ACCUMULATE = 10
 const HEADER_HIDE_ACCUMULATE = 20
 const PLAYER_COUNT_OPTIONS = [2, 3, 4, 5, 6, 8, 10, 12, 16, 20]
 const AGENT_WELCOME_MESSAGE = '你好，我是约个球助手。可以帮你找附近场所、可加入的约球活动，也能按预算推荐装备。'
-const INITIAL_AGENT_QUICK_REPLIES = ['今晚附近能打球吗', '帮我找能加入的局', '推荐新手装备', '50 元以内的场地']
+// 首屏常见问题：推荐装备置顶；「质保多久」不放首屏，而是推荐出装备后作为追问出现。
+const INITIAL_AGENT_QUICK_REPLIES = ['推荐新手装备', '今晚附近能打球吗', '帮我找能加入的局', '50 元以内的场地']
 const FALLBACK_AGENT_FOLLOW_UPS = ['再给我 3 个选择', '帮我按距离筛选', '帮我按预算筛选', '这些哪个更适合新手']
 const activeTab = ref<Tab>('home')
 const homeReturnTab = ref<Tab | null>(null)
@@ -511,6 +535,8 @@ const agentSelectedSportCodes = ref<string[]>([])
 const agentAiEnabled = ref(false)
 const agentThinking = ref(false)
 const agentProgressText = ref('')
+// 引用原文预览：记录被点开的引用条目；key 变化时重新挂载弹层并重新拉取全文。
+const agentKnowledgePreview = ref<{ key: string; citation: AgentKnowledgeCitation } | null>(null)
 const agentHistoryLoaded = ref(false)
 const agentHistoryVisible = ref(false)
 const deletingAgentConversation = ref<AgentConversation | null>(null)
@@ -1263,7 +1289,9 @@ function toAgentMessage(record: AgentMessageRecord): AgentMessage | null {
     id: `m-${record.id}`,
     role,
     content: record.content,
-    cards: record.cards || []
+    cards: record.cards || [],
+    // 历史接口目前不返回出处，normalize 后为空数组，模板按长度整块跳过。
+    citations: normalizeAgentCitations(record.citations)
   }
 }
 
@@ -1441,7 +1469,8 @@ function buildAgentFollowUps(cards: AgentCard[] = [], answer = '') {
     replies.push('哪些局现在能加入', '帮我选适合新手的局')
   }
   if (types.has('equipment') || types.has('seckill')) {
-    replies.push('帮我按预算筛装备', '这几件适合新手吗')
+    // 推荐出装备后的第二次对话入口：点击即带「这款」指代追问所选装备的质保，触发 RAG 检索。
+    replies.push('帮我按预算筛装备', '这款装备质保多久？', '这几件适合新手吗')
   }
   if (answer.includes('预算') || answer.includes('价格')) {
     replies.push('帮我换成更便宜的')
@@ -2956,9 +2985,15 @@ function sportCodesFromAgentContext(reply = '') {
   return []
 }
 
+/** 资料型快捷问题：含质保/售后/规格等资料词，应走知识检索而不是受控筛选命令。 */
+function agentQuickReplyAsksKnowledge(reply: string) {
+  return /(质保|保修|保固|售后|维修|开胶|脱胶|开线|断框|断裂|磅数|气压|硬度|配重|规格|参数|材质|尺码|尺寸|重量|有效期|注意事项)/.test(reply)
+}
+
 function replyNeedsSportSelection(reply: string) {
-  // 预约规则是平台级只读查询，不依赖球类，也不应弹出运动选择器。
+  // 预约规则与资料提问都是只读查询，不依赖球类，也不应弹出运动选择器。
   if (/(预约规则|预订规则|核销规则|退款规则|使用规则)/.test(reply)) return false
+  if (agentQuickReplyAsksKnowledge(reply)) return false
   // 已有明确球类时直接执行；只有首轮对话且没有任何球类线索时才让用户补充选择。
   if (sportCodesFromAgentContext(reply).length) return false
   return !hasAgentConversation.value
@@ -3055,13 +3090,17 @@ function handleAgentQuickReply(reply: string) {
   // 后续的“按距离重筛”等命令自动继承上一轮球类，并把球类写进展示文案，
   // 这样前后端、聊天记录和用户看到的内容保持一致。
   const isBookingRules = /(预约规则|预订规则|核销规则|退款规则|使用规则)/.test(reply)
-  const sportCodes = isBookingRules ? [] : sportCodesFromAgentContext(reply)
+  const isKnowledgeQuestion = agentQuickReplyAsksKnowledge(reply)
+  const sportCodes = isBookingRules || isKnowledgeQuestion ? [] : sportCodesFromAgentContext(reply)
   const alreadyNamesSport = sports.value.some((sport) => reply.includes(sport.name))
   const sportNames = sportCodes.map((code) => sportNameByCode(code))
   const content = !isBookingRules && !alreadyNamesSport && sportNames.length
     ? `${reply}（${sportNames.join('、')}）`
     : reply
-  void sendAgentMessage(content, sportCodes, false, agentCommandForQuickReply(reply, sportCodes))
+  // 资料型问题（质保/规格/售后…）不能包装成 RECOMMEND_EQUIPMENT 这类受控命令，
+  // 否则会被当成装备筛选执行；留空 command，让后端路由按资料问句判定链路。
+  const command = isKnowledgeQuestion ? undefined : agentCommandForQuickReply(reply, sportCodes)
+  void sendAgentMessage(content, sportCodes, false, command)
 }
 
 function openAgentSportPicker(reply: string) {
@@ -3149,6 +3188,9 @@ async function sendAgentMessage(
   await wrap(async () => {
     let result: AgentChatResponse | undefined
     let streamError = ''
+    // citations 会先于 done 单独推一次；done 是唯一可信结果，这里仅用于兼容
+    // done 里暂时没带 citations 的旧后端，避免出处区块整块消失。
+    let streamedCitations: AgentKnowledgeCitation[] = []
 
     // 3. SSE 会逐步返回会话 ID、Graph 执行阶段和最终结果。
     //    这里不拼接模型 token；stage 仅用于更新“正在查询场所”等进度提示。
@@ -3172,6 +3214,10 @@ async function sendAgentMessage(
       } else if (event === 'stage') {
         const payload = data as { message?: string }
         if (payload.message) agentProgressText.value = payload.message
+      } else if (event === 'citations') {
+        // 知识检索命中后立刻下发出处列表（数组），用于前端提前渲染；
+        // 与其他分支一致只存不渲染，等 done 后再统一落状态。
+        streamedCitations = normalizeAgentCitations(data)
       } else if (event === 'done') {
         result = data as AgentChatResponse
       } else if (event === 'error') {
@@ -3187,13 +3233,17 @@ async function sendAgentMessage(
     agentConversationId.value = result.conversationId
     agentQuickReplies.value = agentNextQuickReplies(result.quickReplies, result.cards || [], result.answer)
     agentAiEnabled.value = result.aiEnabled
+    const citations = normalizeAgentCitations(
+      result.citations && result.citations.length ? result.citations : streamedCitations
+    )
     agentMessages.value = [
       ...agentMessages.value,
       {
         id: `a-${Date.now()}`,
         role: 'assistant',
         content: result.answer,
-        cards: result.cards || []
+        cards: result.cards || [],
+        citations
       }
     ]
     agentThinking.value = false
@@ -3217,10 +3267,123 @@ function escapeHtml(value: string) {
     .replace(/'/g, '&#39;')
 }
 
-function renderAgentContent(content: string) {
+// 模型回答里的来源编号，与后端约定的格式一致（ref-001 …）。
+const AGENT_CITATION_REF_PATTERN = /\[(ref-\d{3,})\]/g
+
+/**
+ * 出处列表的结构收敛：SSE 事件、done 响应、历史接口三处来源都可能缺字段，
+ * 统一在这里补默认值并去重，渲染层就不必到处写可选链。
+ */
+function normalizeAgentCitations(input: unknown): AgentKnowledgeCitation[] {
+  if (!Array.isArray(input)) return []
+  const seen = new Set<string>()
+  const result: AgentKnowledgeCitation[] = []
+  input.forEach((item) => {
+    if (!item || typeof item !== 'object') return
+    const raw = item as Partial<AgentKnowledgeCitation>
+    const refId = typeof raw.refId === 'string' ? raw.refId.trim() : ''
+    // 没有 refId 的条目无法被正文引用，也无法定位，直接丢弃。
+    if (!refId || seen.has(refId)) return
+    seen.add(refId)
+    result.push({
+      refId,
+      entityType: typeof raw.entityType === 'string' ? raw.entityType : '',
+      entityId: typeof raw.entityId === 'string' ? raw.entityId : '',
+      docTitle: typeof raw.docTitle === 'string' ? raw.docTitle : '',
+      docType: typeof raw.docType === 'string' ? raw.docType : '',
+      sectionPath: Array.isArray(raw.sectionPath)
+        ? raw.sectionPath.filter((part): part is string => typeof part === 'string' && !!part.trim())
+        : [],
+      excerpt: typeof raw.excerpt === 'string' ? raw.excerpt : '',
+      score: typeof raw.score === 'number' && Number.isFinite(raw.score) ? raw.score : 0,
+      sourceFile: typeof raw.sourceFile === 'string' ? raw.sourceFile : '',
+      pageNo: typeof raw.pageNo === 'number' && Number.isFinite(raw.pageNo) ? raw.pageNo : null
+    })
+  })
+  return result
+}
+
+/**
+ * 把正文里的 [ref-00x] 换成可点徽标。只转换本轮 citations 里真实存在的编号：
+ * 模型偶尔会漏标或编造编号，未命中的保持原文，避免点出一片空白。
+ * 传入的 html 已完成转义，refId 只可能由 [a-z0-9-] 组成，插入属性安全。
+ */
+function linkAgentCitationRefs(html: string, refIds: Set<string>) {
+  if (!refIds.size) return html
+  return html.replace(AGENT_CITATION_REF_PATTERN, (match, refId: string) => {
+    if (!refIds.has(refId)) return match
+    return `<button type="button" class="agent-citation-ref-chip" data-citation-ref="${refId}">${match}</button>`
+  })
+}
+
+/** 出处标题去掉编码前缀与 .pdf 后缀：用户要读的是文档名，不是文件编号。 */
+function agentCitationTitle(citation: AgentKnowledgeCitation) {
+  const raw = (citation.docTitle || citation.sourceFile || citation.entityId || citation.refId)
+    .replace(/\.pdf$/i, '')
+    .trim()
+  const stripped = raw.replace(/^[A-Za-z]{1,6}[-_]?\d{2,6}[-_\s]+/, '').trim()
+  return stripped || raw
+}
+
+function agentCitationPath(citation: AgentKnowledgeCitation) {
+  return citation.sectionPath.join(' › ')
+}
+
+function agentCitationMeta(citation: AgentKnowledgeCitation) {
+  const parts: string[] = []
+  if (citation.sourceFile) parts.push(citation.sourceFile.replace(/\.pdf$/i, ''))
+  if (citation.pageNo !== null) parts.push(`第 ${citation.pageNo} 页`)
+  return parts.join(' · ')
+}
+
+/** score 对用户没有意义，只放进 title 供排查；页面上不显示相关度。 */
+function agentCitationTooltip(citation: AgentKnowledgeCitation) {
+  const parts = [`编号 ${citation.refId}`]
+  if (citation.score) parts.push(`相关度 ${citation.score.toFixed(2)}`)
+  if (citation.docType) parts.push(`文档类型 ${citation.docType}`)
+  if (citation.entityType) parts.push(`实体 ${citation.entityType}${citation.entityId ? `:${citation.entityId}` : ''}`)
+  return parts.join(' · ')
+}
+
+function agentCitationDomId(messageId: string, refId: string) {
+  return `agent-citation-${messageId}-${refId}`
+}
+
+/** 点正文编号或出处条目都打开同一份文档预览：弹层按文档编码拉全文并定位到引用章节。 */
+function openAgentCitation(message: AgentMessage, citation: AgentKnowledgeCitation) {
+  agentKnowledgePreview.value = {
+    key: `${message.id}::${citation.refId}::${Date.now()}`,
+    citation
+  }
+}
+
+/** 正文里的 [ref-00x] 只带编号，按本轮 citations 找回完整条目；编号不在本轮集合里则忽略。 */
+function openAgentCitationByRef(message: AgentMessage, refId: string) {
+  const citation = (message.citations || []).find((item) => item.refId === refId)
+  if (citation) openAgentCitation(message, citation)
+}
+
+function closeAgentKnowledgePreview() {
+  agentKnowledgePreview.value = null
+}
+
+// v-html 里的徽标是运行时插入的，只能靠事件委托接点击。
+function handleAgentAnswerClick(event: MouseEvent, message: AgentMessage) {
+  const target = event.target as HTMLElement | null
+  const chip = target?.closest('[data-citation-ref]') as HTMLElement | null
+  const refId = chip?.dataset.citationRef || ''
+  if (!refId) return
+  event.preventDefault()
+  openAgentCitationByRef(message, refId)
+}
+
+function renderAgentContent(content: string, citations: AgentKnowledgeCitation[] = []) {
   // 模型回答不直接作为 HTML 插入。先转义全部字符，再仅恢复项目需要的
   // 粗体、列表和换行，避免回答中的脚本或任意标签进入页面。
-  const inline = (value: string) => value.replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
+  // 只有本轮真的下发了出处才把 [ref-00x] 变成可点徽标，否则输出与改造前逐字节一致。
+  const refIds = new Set(citations.map((citation) => citation.refId))
+  const inline = (value: string) =>
+    linkAgentCitationRefs(value.replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>'), refIds)
   const lines = escapeHtml(stripInternalAgentFields(content)).split(/\r?\n/)
   const html: string[] = []
   let orderedItems: string[] = []
@@ -4756,9 +4919,51 @@ onBeforeUnmount(() => {
             :class="item.role"
           >
             <div class="agent-bubble">
-              <div v-if="item.role === 'assistant'" class="agent-rich-text" v-html="renderAgentContent(item.content)"></div>
+              <div
+                v-if="item.role === 'assistant'"
+                class="agent-rich-text"
+                v-html="renderAgentContent(item.content, item.citations)"
+                @click="handleAgentAnswerClick($event, item)"
+              ></div>
               <p v-else>{{ item.content }}</p>
             </div>
+            <!-- 知识型回答的出处：默认折叠成一行，避免长列表铺满屏幕。
+                 没有 citations（闲聊、规则类回答、无出处历史会话）时整块不渲染，
+                 保证存量对话的 DOM 与改造前完全一致。 -->
+            <details
+              v-if="item.role === 'assistant' && (item.citations || []).length"
+              class="agent-citation-block"
+            >
+              <summary class="agent-citation-summary">
+                <BookOpen :size="14" />
+                <span>依据 {{ (item.citations || []).length }} 份资料</span>
+                <span class="agent-citation-hint">查看出处</span>
+                <ChevronDown class="agent-citation-chevron" :size="14" />
+              </summary>
+              <ol class="agent-citation-list">
+                <li
+                  v-for="citation in item.citations || []"
+                  :id="agentCitationDomId(item.id, citation.refId)"
+                  :key="citation.refId"
+                  class="agent-citation-item"
+                  role="button"
+                  tabindex="0"
+                  :title="agentCitationTooltip(citation)"
+                  @click="openAgentCitation(item, citation)"
+                  @keydown.enter.prevent="openAgentCitation(item, citation)"
+                  @keydown.space.prevent="openAgentCitation(item, citation)"
+                >
+                  <div class="agent-citation-head">
+                    <span class="agent-citation-ref">{{ citation.refId }}</span>
+                    <strong>{{ agentCitationTitle(citation) }}</strong>
+                    <span class="agent-citation-open">查看原文</span>
+                  </div>
+                  <p v-if="agentCitationPath(citation)" class="agent-citation-path">{{ agentCitationPath(citation) }}</p>
+                  <p v-if="citation.excerpt" class="agent-citation-excerpt">{{ citation.excerpt }}</p>
+                  <small v-if="agentCitationMeta(citation)" class="agent-citation-meta">{{ agentCitationMeta(citation) }}</small>
+                </li>
+              </ol>
+            </details>
             <template v-if="item.cards?.length">
               <section v-if="agentPlaceBundles(item.cards).length" class="agent-result-section">
                 <div class="agent-section-title">
@@ -4997,6 +5202,13 @@ onBeforeUnmount(() => {
             </div>
           </div>
         </section>
+
+        <AgentKnowledgeDocumentModal
+          v-if="agentKnowledgePreview"
+          :key="agentKnowledgePreview.key"
+          :citation="agentKnowledgePreview.citation"
+          @close="closeAgentKnowledgePreview"
+        />
       </section>
 
       <section v-else-if="activeTab === 'profile'" class="page-stack">

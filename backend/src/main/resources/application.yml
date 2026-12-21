@@ -102,6 +102,8 @@ hm:
     rate-limit-per-minute: 10
     tool-timeout-seconds: 5
     tool-threads: 6
+    # 路由→子Agent→模型选工具（含 RAG 工具）；false 回退旧四路确定性链路。
+    advisor-enabled: ${AI_AGENT_ADVISOR_ENABLED:true}
     # 游客历史按浏览器匿名 Cookie 隔离，只保存在 Redis，过期后自动清理。
     anonymous-history-ttl-days: 7
     anonymous-max-conversations: 30
@@ -116,6 +118,33 @@ hm:
     requirement-model-min-length: 24
     requirement-model-min-confidence: 0.55
     rag-embedding-cache-days: 7
+    # 知识问答（场地/商品手册、预约规则）：检索器未就绪时自动降级为无引用回答。
+    knowledge-rag-enabled: ${AI_KNOWLEDGE_RAG_ENABLED:true}
+    knowledge-top-k: 5
+    knowledge-min-score: 0.35
+  # 知识库检索（Milvus 子块 + PG 父块回查）。离线入库由 Python 侧完成，
+  # 这里只读不写；连接不上时检索器应自行降级为空结果，不能拖垮对话。
+  knowledge:
+    milvus:
+      uri: ${MILVUS_URI:http://127.0.0.1:19530}
+      collection: ${MILVUS_COLLECTION:hbadminton_kb}
+      # 一路一召回条数，融合前的候选池大小。
+      recall-limit: 20
+      # RRF 平滑常数，与离线验收脚本保持一致。
+      rrf-k: 60
+    pg:
+      url: ${RAG_PG_URL:jdbc:postgresql://127.0.0.1:5432/hbadminton_rag}
+      username: ${RAG_PG_USER:insurance}
+      password: ${RAG_PG_PASSWORD:insurance123}
+    embedding:
+      url: ${DASHSCOPE_EMBEDDING_URL:https://dashscope.aliyuncs.com/compatible-mode/v1/embeddings}
+      model: ${DASHSCOPE_EMBEDDING_MODEL:text-embedding-v4}
+      dim: 1024
+      api-key: ${AI_DASHSCOPE_API_KEY:}
+    rerank:
+      enabled: ${AI_KNOWLEDGE_RERANK_ENABLED:true}
+      url: ${DASHSCOPE_RERANK_URL:https://dashscope.aliyuncs.com/api/v1/services/rerank/text-rerank/text-rerank}
+      model: ${DASHSCOPE_RERANK_MODEL:qwen3.7-text-rerank}
   seckill:
     # 默认优先 RocketMQ 异步落库；MQ 未部署或投递失败时可降级为同步事务落库。
     mq-enabled: ${SECKILL_MQ_ENABLED:true}

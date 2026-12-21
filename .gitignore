@@ -15,11 +15,19 @@ docs/1问题.md
 docs/2原理.md
 docs/初期环境配置--ai操作/
 
+# WorkBuddy 会话元数据：每个 worktree 里都会自动生成，属工具状态而非项目内容，
+# 严禁提交（含会话本地缓存，可能带本机路径）。
+.workbuddy/
+
 # Publish only the curated, code-aligned technical documentation.
 docs/*
 !docs/README.md
 !docs/技术文档/
 !docs/技术文档/**
+# AI 协作层文档必须入库：Worktree 只检出版本库内容，未跟踪文件不会出现在
+# 其他会话的工作目录里，规范与任务契约留在本地等于对并行会话不存在。
+!docs/ai-dev/
+!docs/ai-dev/**
 
 # Local environment files may contain passwords, API keys and mail authorization codes.
 .env

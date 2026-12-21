@@ -371,6 +371,10 @@ public class AgentRequirementService implements IAgentRequirementService {
         if (requirementExtractor == null || message == null || message.isBlank()) {
             return false;
         }
+        // 整句寒暄没有可抽取的业务字段，提前返回可以省掉一次无意义的模型调用。
+        if (AgentIntentRouter.isSmallTalk(message)) {
+            return false;
+        }
         if (ruleIntents.isEmpty()) {
             return true;
         }
@@ -1115,6 +1119,9 @@ public class AgentRequirementService implements IAgentRequirementService {
         target.setFieldSources(new LinkedHashMap<>(source.getFieldSources() == null ? Map.of() : source.getFieldSources()));
         target.setIntents(new ArrayList<>(safeList(source.getIntents())));
         target.setLastSelectedCardIds(new ArrayList<>(safeList(source.getLastSelectedCardIds())));
+        target.setFocusEntityType(source.getFocusEntityType());
+        target.setFocusEntityId(source.getFocusEntityId());
+        target.setFocusEntityLabel(source.getFocusEntityLabel());
         return target;
     }
 
