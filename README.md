@@ -1,16 +1,18 @@
 # 约个球
 
-面向羽毛球、乒乓球、足球、篮球、网球、排球等球类运动的移动端生活服务项目。项目参考 HMDP 的分层、Redis 缓存、登录拦截、秒杀、关注与 Feed 流模式，结合高德地图、MinIO、RocketMQ 和 Spring AI Alibaba，提供“找场所、买团购、买装备、约球、看社区、问 AI”的完整演示闭环。
+面向羽毛球、乒乓球、足球、篮球、网球、排球等球类运动的移动端生活服务项目。项目参考 HMDP 的分层、Redis 缓存、登录拦截、秒杀、关注与 Feed 流模式，结合高德地图、MinIO、RocketMQ，以及 Spring AI Alibaba Graph / Tool Calling / RAG（Milvus + PostgreSQL），提供“找场所、买团购、买装备、约球、看社区、问 AI”的完整演示闭环。
 
 > 当前为学习与演示项目：支付为模拟支付；高德场所为真实 POI 搜索，团购、库存、订单、评价和社区内容由平台本地数据维护。
 
-**当前状态（2026-08-03）**：最终演示版已部署到 ECS。后端 50 个自动化测试通过，前端类型检查和生产构建通过，核心公开接口线上可访问。该结论表示“功能演示可交付”，不等同于具备商业生产系统的支付合规、高可用、灾备和容量承诺。技术边界见 [生产部署、安全、运维与测试](docs/技术文档/12-生产部署安全运维与测试.md)。
+**当前状态（2026-12-21）**：默认 AI 链路已升级为「规则优先路由 → 顾问子 Agent → 模型自主选工具（含知识检索 RAG 工具）」；后端 276 个自动化测试通过（33 个跳过），前端 83 个 vitest + 8 个 node 测试通过，类型检查与生产构建通过。该结论表示“功能演示可交付”，不等同于具备商业生产系统的支付合规、高可用、灾备和容量承诺。技术边界见 [生产部署、安全、运维与测试](docs/技术文档/12-生产部署安全运维与测试.md)。
 
 ## 在线体验
 
 **项目地址：[https://121.40.140.135/](https://121.40.140.135/)**
 
 建议使用手机浏览器访问；桌面浏览器可以打开开发者工具并切换到移动设备模式体验。
+
+> 线上实例仍为早期部署版本；仓库 `main` 新增的顾问子 Agent 与知识库 RAG 需按下方部署说明接入 PostgreSQL / Milvus 并重新部署后生效。
 
 ## 项目预览
 
@@ -38,7 +40,7 @@
 - **同城约球**：附近球友、发起活动、加入活动；活动按运动、时间、人数、水平、场所筛选，并区分自己发起、他人发起、自己加入。
 - **球友社区**：发布/删除动态、图片上传、商品或团购关联、点赞、关注、关注流、用户主页。
 - **个人中心**：邮箱登录/注册、密码登录、资料编辑、头像上传、订单与购物车入口。
-- **AI 助手**：底部导航和全局悬浮入口；支持会话历史、短期上下文、场所/团购/装备/活动推荐、真实业务卡片和“购买团购后发起约球”的二次确认。
+- **AI 助手**：底部导航和全局悬浮入口；支持会话历史、SSE 阶段进度与 `citations` 流式事件、场所/团购/装备/活动推荐卡片、平台资料问答（质保/预约/退改等）与可点击引用原文预览；“购买团购后发起约球”支持二次确认；推荐出装备后会给出「这款装备质保多久？」等追问按钮。默认由顾问子 Agent 按模型 Tool Calling 自主调度业务工具与 RAG 检索工具，`AI_AGENT_ADVISOR_ENABLED=false` 可一键回退旧四路确定性链路。
 
 ### 核心技术能力
 
@@ -48,18 +50,20 @@
 - **高并发秒杀**：Redis Lua 原子校验与预扣、Redisson 分布式锁、一人一单、数据库唯一索引、RocketMQ 异步落库；MQ 未部署或投递失败时自动降级为同步事务落库。
 - **文件存储**：MySQL `file_metadata` 保存元数据，MinIO 保存文件本体；上传校验类型和大小，删除校验所有者。
 - **Feed 流**：普通用户采用推模式写入关注者收件箱；大 V 使用拉模式，降低写扩散成本。
-- **AI Grounding**：后端工具先查询真实候选数据并结构化排序，模型只负责解释与推荐，避免凭空编造商品或场所。
+- **AI 编排（Graph + 顾问子 Agent）**：Spring AI Alibaba Graph 串联 `beginTurn → understandRequirement → routeIntent → advisorAgent / 回退链路 → persistAnswer`；规则优先路由（人工/寒暄硬规则，业务信号直进子 Agent，模糊消息模型结构化判定），`advisorAgent` 节点通过 Spring AI Tool Calling 让模型自主调用 `searchNearbyPlaces`、`searchJoinableActivities`、`searchEquipment`、`queryPlatformBookingRules`、`retrieveKnowledge`。
+- **知识库 RAG**：离线把 29 份平台条款/协议/规则 PDF 切分为 PostgreSQL 父块（`parent_chunks`）与 Milvus 子块（`hbadminton_kb`，`text-embedding-v4` 1024 维 + BM25）；在线检索做实体过滤、dense+BM25 各 20 路 RRF(k=60) 融合、`qwen3.7-text-rerank` 精排、父块回查与 0.35 证据门禁，输出 `[ref-00x]` 引用；`GET /api/agent/knowledge/documents/{docCode}` 可预览整份文档并定位高亮引用章节。
+- **AI Grounding 与护栏**：模型只通过工具拿真实卡片与引用（单轮最多回传 6 卡/8 引用）；检索 query 仅接受用户原话或原文子串，指代轮与同轮复合问句自动补实体锚点，模型漏调检索时服务端按资料诉求补检索并强制带证据重答，输出前清洗不存在的 `[ref-xxx]`；工具异常/超时降级为空结果，不编造价格、库存或条款。
 
 ## 技术栈
 
 | 层级 | 技术 |
 | --- | --- |
 | 后端 | Java 21、Spring Boot 3.5、Spring Validation、Spring Mail、Lombok |
-| 数据访问 | MyBatis-Plus、MySQL 8.4 |
+| 数据访问 | MyBatis-Plus、MySQL 8.4、PostgreSQL（知识库父块）、Milvus（知识库向量/BM25） |
 | 缓存与并发 | Redis 7、Spring Data Redis、Redisson、Lua |
 | 消息队列 | RocketMQ 5 |
 | 文件存储 | MinIO |
-| AI | Spring AI Alibaba、DashScope / 通义千问 |
+| AI | Spring AI Alibaba Graph、Spring AI ChatClient Tool Calling、DashScope / 通义千问（`qwen-plus`、`text-embedding-v4`、`qwen3.7-text-rerank`） |
 | 地图 | 高德 Web 服务 API、JS API 2.0 浏览器定位 |
 | 前端 | Vue 3、TypeScript、Vite、lucide-vue-next |
 | 部署 | Docker Compose、Nginx、systemd |
@@ -72,12 +76,14 @@ Vue Mobile Web
        ├─ Vite Proxy（开发）
        └─ Nginx（生产）
             └─ Spring Boot :8088
-                 ├─ MySQL       事实数据、订单、用户、博客、文件元数据
-                 ├─ Redis       Token、验证码、缓存、秒杀库存、Feed、限流
+                 ├─ MySQL       事实数据、订单、用户、博客、文件元数据、Agent 会话
+                 ├─ Redis       Token、验证码、缓存、秒杀库存、Feed、限流、Agent 短期记忆
+                 ├─ PostgreSQL  知识库文档元数据与父块（hbadminton_rag）
+                 ├─ Milvus      知识库子块 dense + BM25 索引（hbadminton_kb）
                  ├─ RocketMQ    秒杀订单异步消息
                  ├─ MinIO       头像、博客图片、演示素材
                  ├─ 高德 API    场所、逆地理编码
-                 └─ DashScope   AI 对话与推荐解释
+                 └─ DashScope   AI 对话（Tool Calling）、Embedding、Rerank
 ```
 
 ## 目录结构
@@ -88,13 +94,15 @@ hm-badminton/
 │  └─ src/main/java/com/hm/badminton/
 │     ├─ controller/                # agent、auth、catalog、community、file、place、social、trade
 │     ├─ service/                   # Service 接口与 impl 实现
+│     │  └─ agent/                  # graph（StateGraph 拓扑）、advisor（子 Agent 与业务工具）、tools（底层查询工具）
+│     ├─ rag/                       # 知识库检索：实体解析、Milvus 混合检索、精排、PG 父块回查与文档预览
 │     ├─ mapper/                    # MyBatis-Plus Mapper
 │     ├─ entity/ dto/ vo/           # 实体、请求 DTO、响应 VO
 │     ├─ config/ constants/         # 配置与 Redis 等常量
 │     ├─ interceptor/ utils/        # 登录拦截、Token 刷新、上下文、工具
 │     ├─ mq/                        # RocketMQ 消费者与消息模型
 │     └─ task/                      # 博客归档与清理定时任务
-├─ frontend/                        # Vue 移动端单页应用
+├─ frontend/                        # Vue 移动端单页应用（含引用原文预览弹层与定位工具）
 ├─ deploy/                          # Windows + WSL 本地中间件编排
 │  └─ production/                   # ECS 生产部署包
 ├─ seed-assets/                     # 演示图片素材
@@ -166,7 +174,13 @@ docker compose down
 | `VITE_AMAP_JS_KEY` | 前端构建使用的高德 JS Key；配置域名白名单，不与 Web 服务 Key 共用 |
 | `AI_DASHSCOPE_ENABLED` | 是否启用 DashScope，例如 `true` |
 | `AI_DASHSCOPE_API_KEY` | DashScope API Key |
-| `AI_MODEL` | 模型名，例如 `qwen-plus` |
+| `AI_MODEL` | 对话模型名，默认 `qwen-plus` |
+| `AI_AGENT_ADVISOR_ENABLED` | 默认 `true`：走「路由 → 顾问子 Agent → 模型选工具」；`false` 回退旧四路确定性链路 |
+| `AI_KNOWLEDGE_RAG_ENABLED` | 默认 `true`：启用知识库 RAG 工具；`false` 关闭知识检索（不可达时也会降级为空引用） |
+| `AI_RAG_EMBEDDING_ENABLED` | 默认 `true`：旧推荐链路软知识 RAG 的向量检索开关，失败时退化关键词检索 |
+| `MILVUS_URI` / `MILVUS_COLLECTION` | Milvus 地址与集合名，默认 `http://127.0.0.1:19530` / `hbadminton_kb` |
+| `RAG_PG_URL` / `RAG_PG_USER` / `RAG_PG_PASSWORD` | 知识库 PostgreSQL，默认 `jdbc:postgresql://127.0.0.1:5432/hbadminton_rag` |
+| `DASHSCOPE_EMBEDDING_URL` | Embedding 接口地址（默认 DashScope 兼容模式） |
 | `MAIL_USERNAME` / `MAIL_PASSWORD` | QQ 邮箱与 SMTP 授权码 |
 | `MYSQL_URL` / `MYSQL_USERNAME` / `MYSQL_PASSWORD` | 数据库连接配置 |
 | `REDIS_HOST` / `REDIS_PORT` | Redis 连接配置 |
@@ -193,6 +207,7 @@ $env:MAIL_PASSWORD="你的QQ邮箱SMTP授权码"
 - 生产环境使用 [application-prod.yml](backend/src/main/resources/application-prod.yml)，已关闭自动 SQL 初始化，服务重启不会清表。
 - 演示图片位于 `seed-assets/generated`，由脚本上传到 MinIO；MySQL 只保存对象元数据和访问地址。
 - 演示数据只服务于功能和 AI 推荐差异性展示，生产重启不会自动重建数据。
+- 知识库语料（29 份条款/协议/规则 PDF）需离线切块写入 PostgreSQL `hbadminton_rag` 与 Milvus `hbadminton_kb`（脚本与语料位于仓库外的离线目录，不随 Java 服务启动）；`deploy/` 的默认中间件编排不包含 PostgreSQL / Milvus，本地与生产需自行准备并通过上述环境变量指过去。两者不可达时 RAG 工具返回空引用并降级，不影响基础聊天和推荐。
 
 ## API 概览
 
@@ -209,7 +224,7 @@ $env:MAIL_PASSWORD="你的QQ邮箱SMTP授权码"
 | 社区 | `/api/blogs`、`/api/follows` | 博客、点赞、关注、关注 Feed |
 | 约球 | `/api/social` | 球友、资料、活动、加入活动、购买后发起活动 |
 | 文件 | `/api/files` | 上传、列表、下载、预签名 URL、删除 |
-| AI | `/api/agent` | 状态、会话、消息、聊天、删除会话 |
+| AI | `/api/agent` | 状态、会话、消息、聊天、SSE 流式聊天（`/chat/stream`）、知识文档全文预览（`/knowledge/documents/{docCode}`）、删除会话 |
 
 完整接口、调用链和数据设计见 [技术文档索引](docs/README.md)。
 
@@ -225,7 +240,7 @@ $env:MAIL_PASSWORD="你的QQ邮箱SMTP授权码"
 - `initialize-demo-data.sh`：仅首次初始化演示数据库。
 - `upload-demo-assets.sh`：仅首次上传 MinIO 演示图片。
 
-2GB ECS 使用 `prod,lite` Profile，默认不启动 RocketMQ；完整异步消息链路见 [生产部署说明](deploy/production/README.md)。
+2GB ECS 使用 `prod,lite` Profile，默认不启动 RocketMQ；完整异步消息链路见 [生产部署说明](deploy/production/README.md)。生产编排目前未包含知识库所需的 PostgreSQL / Milvus；如需启用知识库 RAG，请将 `MILVUS_URI`、`RAG_PG_URL` 指向可回环/内网访问的实例（不要对公网开放 5432 / 19530），2GB 轻量实例建议设 `AI_KNOWLEDGE_RAG_ENABLED=false` 或 `AI_AGENT_ADVISOR_ENABLED=false` 以降低依赖与内存占用。
 
 详细步骤见 [生产部署说明](deploy/production/README.md)。部署到中国大陆 ECS 前，请准备域名与 ICP 备案；生产安全组仅开放 `80/443`，SSH `22` 仅允许自己的公网 IP，禁止开放 MySQL、Redis、RocketMQ、MinIO、后端端口。
 
@@ -235,6 +250,7 @@ $env:MAIL_PASSWORD="你的QQ邮箱SMTP授权码"
 - [系统架构与请求链路](docs/技术文档/01-系统架构与请求链路.md)
 - [秒杀与 RocketMQ 异步落库](docs/技术文档/06-秒杀与RocketMQ异步落库.md)
 - [AI 助手 Agent、Graph、SSE 与 RAG](docs/技术文档/10-AI助手Agent-Graph-SSE与RAG.md)
+- [Agent 高级知识学习指南：HMDP / Graph / RAG / SSE](docs/技术文档/13-Agent高级知识学习指南-HMDP-Graph-RAG-SSE.md)
 - [生产部署、安全、运维与测试](docs/技术文档/12-生产部署安全运维与测试.md)
 
 ## 安全提醒
